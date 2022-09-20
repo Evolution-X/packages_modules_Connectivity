@@ -911,6 +911,21 @@ function bool ingress_should_discard(const SkbIpPacketData* const packet,
     return true;  // disallowed interface
 }
 
+function long bpf_owner_firewall_match(uint32_t uid) {
+    if (is_system_uid(uid)) return PASS;
+
+    const BpfConfig enabledRules = getConfig(UID_RULES_CONFIGURATION_KEY);
+    const UidOwnerValue* uidEntry = bpf_uid_owner_map_lookup_elem(&uid);
+    const uint32_t uidRules = uidEntry ? uidEntry->rule : 0;
+
+    if (enabledRules & (FIREWALL_DROP_IF_SET | FIREWALL_DROP_IF_UNSET)
+            & (uidRules ^ FIREWALL_DROP_IF_UNSET)) {
+        return DROP;
+    }
+
+    return PASS;
+}
+
 function long bpf_owner_match(const SkbIpPacketData* const packet,
                               struct __sk_buff* skb,
                               uint32_t uid,
@@ -1309,7 +1324,10 @@ function long inet_socket_create(struct bpf_sock* sk, const struct kver_uint kve
     }
 
     uint32_t uid = gid_uid & 0xFFFFFFFF;
-    return (get_chunk_permissions(uid) & PERMISSION_BIT_NO_INTERNET) ? BPF_DISALLOW : BPF_ALLOW;
+    if (get_chunk_permissions(uid) & PERMISSION_BIT_NO_INTERNET) {
+        return BPF_DISALLOW;
+    }
+    return bpf_owner_firewall_match(uid) == PASS ? BPF_ALLOW : BPF_DISALLOW;
 }
 
 DEFINE_NETD_T_BPF_PROG_KVER(cgroupsock, inet_create, 5_10)
