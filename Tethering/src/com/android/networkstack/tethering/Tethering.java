@@ -114,6 +114,7 @@ import android.net.TetheringManager;
 import android.net.TetheringManager.TetheringRequest;
 import android.net.Uri;
 import android.net.ip.IpServer;
+import android.net.resolv.unstable.IDnsResolverUnstable;
 import android.net.wifi.SoftApState;
 import android.net.wifi.WifiClient;
 import android.net.wifi.WifiManager;
@@ -137,6 +138,7 @@ import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.ArrayMap;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 import android.util.SparseArray;
 
@@ -144,7 +146,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.internal.util.MessageUtils;
 import com.android.internal.util.State;
 import com.android.internal.util.StateMachine;
@@ -166,6 +167,7 @@ import com.android.networkstack.tethering.wear.WearableConnectionManager;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -199,6 +201,11 @@ public class Tethering {
             MessageUtils.findMessageNames(sMessageClasses);
 
     private static final int DUMP_TIMEOUT_MS = 10_000;
+
+    @VisibleForTesting
+    // TODO: Replace with WifiP2pManager constant after it is defined as public constant
+    static final String EXTRA_WIFI_P2P_GATEWAY_IPV4_ADDRESS =
+            "android.net.wifi.p2p.extra.GATEWAY_IPV4_ADDRESS";
 
     // Keep in sync with NETID_UNSET in system/netd/include/netid_client.h
     private static final int NETID_UNSET = 0;
@@ -271,6 +278,7 @@ public class Tethering {
     private final BpfCoordinator mBpfCoordinator;
     private final TetheringMetrics mTetheringMetrics;
     private final WearableConnectionManager mWearableConnectionManager;
+    private final @NonNull IDnsResolverUnstable mDnsResolverUnstable;
     private int mActiveDataSubId = INVALID_SUBSCRIPTION_ID;
 
     private volatile TetheringConfiguration mConfig;
@@ -302,6 +310,9 @@ public class Tethering {
     // mSupportedTypeBitmap should always be updated inside tethering internal thread but it may be
     // read from binder thread which called TetheringService directly.
     private volatile long mSupportedTypeBitmap;
+
+    private static final int STOP_REASON_DOWNSTREAM = 0;
+    private static final int STOP_REASON_NETD_DOWN = 1;
 
     public Tethering(TetheringDependencies deps) {
         mLog.mark("Tethering.constructed");
@@ -368,6 +379,8 @@ public class Tethering {
         mExecutor = new TetheringThreadExecutor(mHandler);
         mActiveDataSubIdListener = new ActiveDataSubIdListener(mExecutor);
         mNetdCallback = new NetdCallback();
+
+        mDnsResolverUnstable = mDeps.getDnsResolverUnstable(mContext, mLog);
 
         // Load tethering configuration.
         updateConfiguration();
@@ -462,7 +475,10 @@ public class Tethering {
         return mSettingsObserver;
     }
 
-    boolean isTetheringWithSoftApConfigEnabled() {
+    /**
+     * Check if tethering with SoftAp configuration is enabled.
+     */
+    public boolean isTetheringWithSoftApConfigEnabled() {
         return mDeps.isTetheringWithSoftApConfigEnabled();
     }
 
@@ -661,7 +677,7 @@ public class Tethering {
         if (enabled) {
             ensureIpServerStarted(iface, type, false /* isNcm */);
         } else {
-            ensureIpServerStopped(iface);
+            ensureIpServerStopped(iface, STOP_REASON_NETD_DOWN);
         }
     }
 
@@ -716,7 +732,13 @@ public class Tethering {
         processInterfaceStateChange(iface, false /* enabled */);
     }
 
-    void startTethering(final TetheringRequest request, final String callerPkg,
+    /**
+     * Start tethering.
+     * @param request The tethering request.
+     * @param callerPkg The caller package name.
+     * @param listener The listener to receive the result.
+     */
+    public void startTethering(final TetheringRequest request, final String callerPkg,
             final IIntResultListener listener) {
         mHandler.post(() -> {
             mLog.i("startTethering: " + request);
@@ -746,14 +768,23 @@ public class Tethering {
         });
     }
 
-    void stopTethering(int type) {
+    /**
+     * Stop tethering.
+     * @param type The tethering type to stop.
+     */
+    public void stopTethering(int type) {
         mHandler.post(() -> {
             mLog.i("stopTethering: " + type);
             stopTetheringInternal(type);
         });
     }
 
-    void stopTetheringRequest(@NonNull final TetheringRequest request,
+    /**
+     * Stop tethering by request.
+     * @param request The tethering request to stop.
+     * @param listener The listener to receive the result.
+     */
+    public void stopTetheringRequest(@NonNull final TetheringRequest request,
             @NonNull final IIntResultListener listener) {
         if (!isTetheringWithSoftApConfigEnabled()) return;
         final boolean hasNetworkSettings = hasCallingPermission(NETWORK_SETTINGS);
@@ -1143,14 +1174,8 @@ public class Tethering {
         }
 
         final int type = ifaceNameToType(iface);
-        if (type == TETHERING_INVALID) {
-            Log.e(TAG, "Ignoring call to legacy tether for unknown iface " + iface);
-            sendTetherResult(listener, TETHER_ERROR_UNKNOWN_IFACE);
-            return;
-        }
-
-        if (type == TETHERING_WIFI || type == TETHERING_WIFI_P2P) {
-            // Metrics show no usage of this legacy codepath. Stop supporing it.
+        final boolean isPreTBluetooth = type == TETHERING_BLUETOOTH && !SdkLevel.isAtLeastT();
+        if (!isPreTBluetooth) {
             sendTetherResult(listener, TETHER_ERROR_UNSUPPORTED);
             return;
         }
@@ -1176,7 +1201,7 @@ public class Tethering {
      * These types start tethering on their respective ifaces via WIFI_(AP/P2P_STATE_CHANGED
      * broadcasts instead.
      */
-    void legacyTether(String iface, final IIntResultListener listener) {
+    public void legacyTether(String iface, final IIntResultListener listener) {
         mHandler.post(() -> handleLegacyTether(iface, listener));
     }
 
@@ -1212,7 +1237,12 @@ public class Tethering {
         return TETHER_ERROR_NO_ERROR;
     }
 
-    void legacyUntether(String iface, final IIntResultListener listener) {
+    /**
+     * Legacy untether API.
+     * @param iface The interface to untether.
+     * @param listener The listener to receive the result.
+     */
+    public void legacyUntether(String iface, final IIntResultListener listener) {
         if (SdkLevel.isAtLeastB()) {
             // After V, the TetheringManager and ConnectivityManager tether and untether methods
             // throw UnsupportedOperationException, so this cannot happen in normal use. Ensure
@@ -1240,7 +1270,10 @@ public class Tethering {
         return TETHER_ERROR_NO_ERROR;
     }
 
-    void stopAllTethering() {
+    /**
+     * Stop all tethering of all types.
+     */
+    public void stopAllTethering() {
         stopTethering(TETHERING_WIFI);
         stopTethering(TETHERING_WIFI_P2P);
         stopTethering(TETHERING_USB);
@@ -1259,7 +1292,10 @@ public class Tethering {
         return tetherState.lastError;
     }
 
-    boolean isTetherProvisioningRequired() {
+    /**
+     * Check if tether provisioning is required.
+     */
+    public boolean isTetherProvisioningRequired() {
         final TetheringConfiguration cfg = mConfig;
         return mEntitlementMgr.isTetherProvisioningRequired(cfg);
     }
@@ -1527,8 +1563,28 @@ public class Tethering {
             // If there is a group but the device is not the owner, bail out.
             if (!isGroupOwner(group)) return;
 
-            // If already serving from the correct interface, nothing to do.
-            if (group.getInterface().equals(mWifiP2pTetherInterface)) return;
+            final Inet4Address gatewayAddress = SdkLevel.isAtLeastC()
+                    ? (Inet4Address) intent.getSerializableExtra(
+                            EXTRA_WIFI_P2P_GATEWAY_IPV4_ADDRESS, Inet4Address.class)
+                    : null;
+
+            // If already serving from the correct interface, we might need to update
+            // the gateway. This is a no-op if the gateway has not changed.
+            if (group.getInterface().equals(mWifiP2pTetherInterface)) {
+                final TetherState tetherState = mTetherStates.get(mWifiP2pTetherInterface);
+                if (tetherState == null) {
+                    if (SdkLevel.isAtLeastT()) {
+                        FrameworkConnectivityStatsLog.write(
+                                FrameworkConnectivityStatsLog.CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED,
+                                FrameworkConnectivityStatsLog.CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_TETHER_P2P_EXTERNAL_GATEWAY_WITH_NO_TETHER_STATE);
+                    }
+                    Log.wtf(TAG, "No TetherState for P2P tethered interface "
+                            + mWifiP2pTetherInterface + " with gateway " + gatewayAddress);
+                    return;
+                }
+                tetherState.ipServer.setNetworkAgentExternalGateway(gatewayAddress);
+                return;
+            }
 
             // If already serving from another interface, turn it down first.
             if (!TextUtils.isEmpty(mWifiP2pTetherInterface)) {
@@ -1538,7 +1594,7 @@ public class Tethering {
                 disableWifiP2pIpServingIfNeeded(mWifiP2pTetherInterface);
             }
 
-            // Finally bring up serving on the new interface
+            // Bring up serving on the new interface.
             mWifiP2pTetherInterface = group.getInterface();
             enableWifiP2pIpServing(mWifiP2pTetherInterface);
         }
@@ -1691,7 +1747,7 @@ public class Tethering {
 
     private void disableWifiIpServingCommon(int tetheringType, String ifname) {
         if (!TextUtils.isEmpty(ifname) && mTetherStates.containsKey(ifname)) {
-            ensureIpServerUnwanted(mTetherStates.get(ifname).ipServer);
+            ensureIpServerStopped(ifname);
             return;
         }
 
@@ -1708,7 +1764,7 @@ public class Tethering {
         for (int i = 0; i < mTetherStates.size(); i++) {
             final IpServer ipServer = mTetherStates.valueAt(i).ipServer;
             if (ipServer.interfaceType() == tetheringType) {
-                ensureIpServerUnwanted(ipServer);
+                ensureIpServerStopped(ipServer.interfaceName());
                 return;
             }
         }
@@ -1864,7 +1920,12 @@ public class Tethering {
         return mContext.getSystemService(Context.ETHERNET_SERVICE) != null;
     }
 
-    void setUsbTethering(boolean enable, IIntResultListener listener) {
+    /**
+     * Enable or disable USB tethering.
+     * @param enable true to enable, false to disable.
+     * @param listener The listener to receive the result.
+     */
+    public void setUsbTethering(boolean enable, IIntResultListener listener) {
         mHandler.post(() -> {
             sendTetherResult(listener, setUsbTethering(enable));
         });
@@ -2061,17 +2122,19 @@ public class Tethering {
                 return false;
             }
 
+            boolean usingLegacyDnsProxy = !useNewDnsProxy();
+
             // TODO: Randomize DHCPv4 ranges, especially in hotspot mode.
             // Legacy DHCP server is disabled if passed an empty ranges array
             final String[] dhcpRanges = cfg.useLegacyDhcpServer()
                     ? cfg.legacyDhcpRanges : new String[0];
             try {
-                NetdUtils.tetherStart(mNetd, true /** usingLegacyDnsProxy */, dhcpRanges);
+                NetdUtils.tetherStart(mNetd, usingLegacyDnsProxy, dhcpRanges);
             } catch (RemoteException | ServiceSpecificException e) {
                 try {
                     // Stop and retry.
                     mNetd.tetherStop();
-                    NetdUtils.tetherStart(mNetd, true /** usingLegacyDnsProxy */, dhcpRanges);
+                    NetdUtils.tetherStart(mNetd, usingLegacyDnsProxy, dhcpRanges);
                 } catch (RemoteException | ServiceSpecificException ee) {
                     mLog.e(ee);
                     transitionTo(mStartTetheringErrorState);
@@ -2659,8 +2722,13 @@ public class Tethering {
         mUpstreamNetworkMonitor.startTrackDefaultNetwork(mEntitlementMgr);
     }
 
-    /** Get the latest value of the tethering entitlement check. */
-    void requestLatestTetheringEntitlementResult(int type, ResultReceiver receiver,
+    /**
+     * Get the latest value of the tethering entitlement check.
+     * @param type The tethering type.
+     * @param receiver The receiver to receive the result.
+     * @param showEntitlementUi Whether to show the entitlement UI.
+     */
+    public void requestLatestTetheringEntitlementResult(int type, ResultReceiver receiver,
             boolean showEntitlementUi) {
         if (receiver == null) return;
 
@@ -2671,7 +2739,7 @@ public class Tethering {
     }
 
     /** Register tethering event callback */
-    void registerTetheringEventCallback(ITetheringEventCallback callback) {
+    public void registerTetheringEventCallback(ITetheringEventCallback callback) {
         final int uid = mDeps.getBinderCallingUid();
         final boolean hasSystemPrivilege = hasCallingPermission(NETWORK_SETTINGS)
                 || hasCallingPermission(PERMISSION_MAINLINE_NETWORK_STACK)
@@ -2701,7 +2769,7 @@ public class Tethering {
     }
 
     /** Unregister tethering event callback */
-    void unregisterTetheringEventCallback(ITetheringEventCallback callback) {
+    public void unregisterTetheringEventCallback(ITetheringEventCallback callback) {
         mHandler.post(() -> {
             mTetheringEventCallbacks.unregister(callback);
         });
@@ -2853,10 +2921,13 @@ public class Tethering {
         return types;
     }
 
-    // if ro.tether.denied = true we default to no tethering
-    // gservices could set the secure setting to 1 though to enable it on a build where it
-    // had previously been turned off.
-    boolean isTetheringAllowed() {
+    /**
+     * Check if tethering is allowed.
+     *
+     * If ro.tether.denied = true we default to no tethering. gservices could set the secure setting
+     * to 1 though to enable it on a build where it had previously been turned off.
+     */
+    public boolean isTetheringAllowed() {
         final int defaultVal = mDeps.isTetheringDenied() ? 0 : 1;
         final boolean tetherSupported = Settings.Global.getInt(mContext.getContentResolver(),
                 Settings.Global.TETHER_SUPPORTED, defaultVal) != 0;
@@ -2864,7 +2935,10 @@ public class Tethering {
                 && !mUserManager.hasUserRestriction(UserManager.DISALLOW_CONFIG_TETHERING);
     }
 
-    boolean isTetheringSupported() {
+    /**
+     * Check if tethering is supported.
+     */
+    public boolean isTetheringSupported() {
         return mSupportedTypeBitmap > 0;
     }
 
@@ -2936,6 +3010,9 @@ public class Tethering {
         }
         pw.println("Upstream wanted: " + mTetherMainSM.upstreamWanted());
         pw.println("Current upstream interface(s): " + mCurrentUpstreamIfaceSet);
+        if (mWifiP2pTetherInterface != null) {
+            pw.println("Wi-Fi P2P tether interface: " + mWifiP2pTetherInterface);
+        }
         pw.decreaseIndent();
 
         pw.println("Hardware offload:");
@@ -2964,7 +3041,11 @@ public class Tethering {
         pw.decreaseIndent();
     }
 
-    void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter writer, @Nullable String[] args) {
+    /**
+     * Dump tethering state.
+     */
+    public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter writer,
+            @Nullable String[] args) {
         if (mContext.checkCallingOrSelfPermission(android.Manifest.permission.DUMP)
                 != PERMISSION_GRANTED) {
             writer.println("Permission Denial: can't dump.");
@@ -3108,8 +3189,33 @@ public class Tethering {
     }
 
     private void ensureIpServerStopped(final String iface) {
+        ensureIpServerStopped(iface, STOP_REASON_DOWNSTREAM);
+    }
+
+    private void ensureIpServerStopped(final String iface, int stopReason) {
         final TetherState tetherState = mTetherStates.get(iface);
         if (tetherState == null) return;
+
+        // The presence of tetherState in mTetherStates indicates this is the first teardown event
+        // (either downstream callback or Netd interface down/removed) for the active IpServer.
+        // Once processed below, mTetherStates.remove(iface) removes it so any subsequent duplicate
+        // teardown event will find tetherState == null and be ignored. Record which event arrived
+        // first.
+        if (stopReason == STOP_REASON_NETD_DOWN) {
+            TetheringStatsLog.write_non_chained(
+                    TetheringStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED,
+                    Process.myUid(),
+                    null /* tag */,
+                    TetheringStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_TETHERING_NETD_DOWN_FIRST,
+                    1 /* count */);
+        } else {
+            TetheringStatsLog.write_non_chained(
+                    TetheringStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED,
+                    Process.myUid(),
+                    null /* tag */,
+                    TetheringStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_TETHERING_DOWNSTREAM_FIRST,
+                    1 /* count */);
+        }
 
         mRequestTracker.removeServingRequest(tetherState.ipServer);
         tetherState.ipServer.stop();
@@ -3127,7 +3233,12 @@ public class Tethering {
         return Arrays.copyOf(strarray, strarray.length);
     }
 
-    void setPreferTestNetworks(final boolean prefer, IIntResultListener listener) {
+    /**
+     * Set whether to prefer test networks.
+     * @param prefer true to prefer test networks, false otherwise.
+     * @param listener The listener to receive the result.
+     */
+    public void setPreferTestNetworks(final boolean prefer, IIntResultListener listener) {
         mHandler.post(() -> {
             mUpstreamNetworkMonitor.setPreferTestNetworks(prefer);
             sendTetherResult(listener, TETHER_ERROR_NO_ERROR);
@@ -3137,5 +3248,14 @@ public class Tethering {
     @VisibleForTesting
     public TetherMainSM getTetherMainSMForTesting() {
         return mTetherMainSM;
+    }
+
+    private boolean useNewDnsProxy() {
+        try {
+            return mDnsResolverUnstable.isProxyEnabled();
+        } catch (RemoteException e) {
+            mLog.e(e);
+            return false;
+        }
     }
 }

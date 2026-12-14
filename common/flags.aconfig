@@ -31,6 +31,21 @@ flag {
 #
 
 flag {
+  name: "oem_network_preferences_callback"
+  namespace: "com_android_tethering"
+  description: "Flag for registerOemNetworkPreferencesCallback API"
+  bug: "420509351"
+}
+
+flag {
+  name: "net_capability_satellite_messaging"
+  namespace: "com_android_tethering"
+  description: "Flag for NET_CAPABILITY_SATELLITE_MESSAGING API"
+  bug: "485544076"
+  is_exported: true
+}
+
+flag {
   name: "net_capability_prioritize_unified_communications"
   namespace: "com_android_tethering"
   description: "Flag for NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS API"
@@ -47,19 +62,25 @@ flag {
 }
 
 flag {
-    name: "l4s_developer_option"
-    namespace: "com_android_tethering"
-    description: "Flag for supporting L4S global status API."
-    bug: "452488983"
-    is_exported: true
-}
-
-flag {
   name: "enable_multi_proxy_system"
   is_exported: true
   namespace: "com_android_tethering"
   description: "Enables the new multi-network proxy system."
   bug: "463367733"
+}
+
+flag {
+  name: "pans_simplification"
+  namespace: "com_android_tethering"
+  description: "Simplify per-app default network tracking (PANS) by removing request copying."
+  bug: "420509351"
+}
+
+flag {
+    name: "l4s_automatic_mode"
+    namespace: "com_android_tethering"
+    description: "Flag for enabling L4S in automatic mode."
+    bug: "547748616"
 }
 
 #
@@ -126,6 +147,50 @@ flag {
     is_exported: true
 }
 
+flag {
+    name: "dns_manager_set_base_timeout"
+    namespace: "com_android_tethering"
+    description: "Flag to set base timeout to ResolverParamsParcel in DnsManager."
+    bug: "490028360"
+}
+
+flag {
+    name: "use_new_dns_proxy"
+    namespace: "com_android_tethering"
+    description: "Flag to enable use of Rust-based DNS proxy instead of dnsmasq"
+    bug: "500252905"
+}
+
+flag {
+    name: "use_quiche_0_24"
+    namespace: "com_android_tethering"
+    description: "Use quiche 0.24.8 instead of 0.17.1"
+    bug: "513078214"
+}
+
+flag {
+    name: "force_use_quiche_0_17"
+    namespace: "com_android_tethering"
+    description: "Force using quiche 0.17.1 instead of dynamic selection"
+    bug: "513078214"
+    is_fixed_read_only: true
+}
+
+flag {
+    name: "force_use_quiche_0_24"
+    namespace: "com_android_tethering"
+    description: "Force using quiche 0.24.8 instead of dynamic selection"
+    bug: "513078214"
+    is_fixed_read_only: true
+}
+
+flag {
+    name: "multi_private_dns_config"
+    namespace: "com_android_tethering"
+    description: "Support multiple private DNS settings including one per user"
+    bug: "502123077"
+}
+
 #
 # NetworkStats flags
 #
@@ -148,12 +213,23 @@ flag {
 #
 # staticlibs flags
 #
+flag {
+    name: "packet_reader_no_throw"
+    namespace: "com_android_tethering"
+    description: "Use NoThrow methods in PacketReader and related classes."
+    bug: "476434241"
+}
+
+#
+# APF API flags
+#
 
 flag {
-    name: "netlink_no_timeout"
+    name: "deprecate_apfcapabilities_apis"
     namespace: "com_android_tethering"
-    description: "Disable timeout for netlink API calls."
-    bug: "455999579"
+    description: "Deprecate ApfCapabilities APIs"
+    bug: "349952314"
+    is_exported: true
 }
 
 #

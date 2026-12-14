@@ -45,6 +45,7 @@ using bpf::isAtLeastU;
 using bpf::isAtLeastV;
 using bpf::isAtLeast25Q2;
 using bpf::isAtLeast26Q2;
+using bpf::isAtLeast26Q4;
 using bpf::isKernel64Bit;
 using bpf::isUser;
 using bpf::isUserspace64bit;
@@ -62,7 +63,7 @@ static_assert(STATS_MAP_SIZE - TOTAL_UID_STATS_ENTRIES_LIMIT > 100,
               "The limit for stats map is to high, stats data may be lost due to overflow");
 
 #define RETURN_IF_NOT_OK(expr) \
-    if (auto _res = (expr); !_res.ok()) return _res.error();
+    if (auto _res = (expr); !_res.has_value()) return _res.error();
 
 static Result<void> attachProgramToCgroup(const char* programPath, const unique_fd& cgroupFd,
                                           bpf_attach_type type) {
@@ -191,11 +192,9 @@ static Result<void> initPrograms(const char* cg2_path) {
         }
     }
 
-    if (isAtLeast26Q2) {
-        if (isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(6, 18)) {
-            RETURN_IF_NOT_OK(attachProgramToCgroup(L4S_OPTIONS_SOCKOPS_PROG_PATH,
-                                        cg_fd, BPF_CGROUP_SOCK_OPS));
-        }
+    if (isAtLeast26Q4 || (isAtLeast26Q2 && isAtLeastKernelVersion(6, 1))) {
+        RETURN_IF_NOT_OK(attachProgramToCgroup(CGROUP_SOCKOPS_PROG_PATH,
+                                    cg_fd, BPF_CGROUP_SOCK_OPS));
     }
 
     if (isAtLeastKernelVersion(4, 19)) {
@@ -235,10 +234,8 @@ static Result<void> initPrograms(const char* cg2_path) {
         }
     }
 
-    if (isAtLeast26Q2) {
-        if (isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(6, 18)) {
-            if (queryProgram(cg_fd, BPF_CGROUP_SOCK_OPS) <= 0) abort();
-        }
+    if (isAtLeast26Q4 || (isAtLeast26Q2 && isAtLeastKernelVersion(6, 1))) {
+        if (queryProgram(cg_fd, BPF_CGROUP_SOCK_OPS) <= 0) abort();
     }
 
     return {};
@@ -383,7 +380,7 @@ Result<void> BpfHandler::init(const char* cg2_path) {
         if (!client.ok()) return Error(errno) << "socket4tcp";
 
         if (isKernel64Bit() == isUserspace64bit()
-            && isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(6, 18)) {
+            && isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(7, 3)) {
             {
                 bool b = false;
                 socklen_t len = sizeof(b);
@@ -490,9 +487,7 @@ Result<void> BpfHandler::initMaps() {
     RETURN_IF_NOT_OK(mStatsMapA.init(STATS_MAP_A_PATH));
     RETURN_IF_NOT_OK(mStatsMapB.init(STATS_MAP_B_PATH));
     RETURN_IF_NOT_OK(mConfigurationMap.init(CONFIGURATION_MAP_PATH));
-    RETURN_IF_NOT_OK(mUidMigrationEnabledMap.init(UID_MIGRATION_ENABLED_MAP_PATH));
     RETURN_IF_NOT_OK(mUidPermissionChunkMap.init(UID_PERMISSION_CHUNK_MAP_PATH));
-    RETURN_IF_NOT_OK(mUidPermissionMap.init(UID_PERMISSION_MAP_PATH));
     RETURN_IF_NOT_OK(mNetdPidMap.init(NETD_PID_MAP_PATH));
     // initialized last so mCookieTagMap.isValid() implies everything else is valid too
     RETURN_IF_NOT_OK(mCookieTagMap.init(COOKIE_TAG_MAP_PATH));
@@ -508,23 +503,13 @@ bool BpfHandler::hasUpdateDeviceStatsPermission(uid_t uid) {
     // This implementation is the same logic as method ActivityManager#checkComponentPermission.
     // It implies that real uid can never be same as AID_USER_OFFSET == PER_USER_RANGE == 100000
     uint32_t appId = uid % AID_USER_OFFSET;
-    uint32_t mapKey = 0;
-    auto isUidMigrationEnabled = mUidMigrationEnabledMap.readValue(mapKey);
-    if (isUidMigrationEnabled.ok() && isUidMigrationEnabled.value()) {
-        uint32_t chunkId = uid / CHUNK_UID_COUNT;
-        uint32_t index = uid / UIDS_PER_INT64 % CHUNK_INT64_COUNT;
-        int shift = (uid % UIDS_PER_INT64 * PERMISSION_COUNT) & 63;
-        auto chunk = mUidPermissionChunkMap.readValue(chunkId);
-        if (chunk.ok() && (chunk.value().block[index] >> shift) &
-                              PERMISSION_BIT_UPDATE_DEVICE_STATS) {
-            return true;
-        }
-    } else {
-        auto permission = mUidPermissionMap.readValue(appId);
-        if (permission.ok() &&
-            (permission.value() & BPF_PERMISSION_UPDATE_DEVICE_STATS)) {
-            return true;
-        }
+    uint32_t chunkId = uid / CHUNK_UID_COUNT;
+    uint32_t index = uid / UIDS_PER_INT64 % CHUNK_INT64_COUNT;
+    int shift = (uid % UIDS_PER_INT64 * PERMISSION_COUNT) & 63;
+    auto chunk = mUidPermissionChunkMap.readValue(chunkId);
+    if (chunk.has_value() && (chunk.value().block[index] >> shift) &
+                                 PERMISSION_BIT_UPDATE_DEVICE_STATS) {
+        return true;
     }
     return ((appId == AID_ROOT) || (appId == AID_SYSTEM) || (appId == AID_DNS));
 }
@@ -540,6 +525,25 @@ int BpfHandler::tagSocket(int sockFd, uint32_t tag, uid_t chargeUid, uid_t realU
     // CLAT traffic data usage twice. See packages/modules/Connectivity/service/jni/
     // com_android_server_connectivity_ClatCoordinator.cpp
     if (chargeUid == AID_CLAT) return -EPERM;
+
+    // AID_DNS + TAG_SYSTEM_DNS is special due to DROP_UNLESS_DNS, and should *only* be used by
+    // the dns resolver in netd (which runs as root)
+    // Note: we should probably rework dns resolver to hit a dns-specific version of this function,
+    // which could skip all the checks.
+    // this should be possible now that this is all shipped via tethering apex.
+    if (chargeUid == AID_DNS) {
+        switch (realUid) {
+            case AID_ROOT:
+            case AID_SYSTEM:
+            case AID_DNS:
+            case AID_DNS_TETHER:
+            case AID_NETWORK_STACK:
+            case AID_SHELL:
+               break;
+            default:
+              return -EPERM;
+        }
+    }
 
     // The socket destroy listener only monitors on the group {INET_TCP, INET_UDP, INET6_TCP,
     // INET6_UDP}. Tagging listener unsupported sockets (on <5.10) means the tag cannot be
@@ -580,7 +584,7 @@ int BpfHandler::tagSocket(int sockFd, uint32_t tag, uid_t chargeUid, uid_t realU
     if (!sock_cookie) return -errno;
 
     auto configuration = mConfigurationMap.readValue(CURRENT_STATS_MAP_CONFIGURATION_KEY);
-    if (!configuration.ok()) {
+    if (!configuration.has_value()) {
         ALOGE("Failed to get current configuration: %s",
               configuration.error().message().c_str());
         return -configuration.error().code();
@@ -606,7 +610,7 @@ int BpfHandler::tagSocket(int sockFd, uint32_t tag, uid_t chargeUid, uid_t realU
             totalEntryCount++;
         }
     );
-    if (!res.ok()) {
+    if (!res.has_value()) {
         ALOGE("Failed to count the stats entry in map: %s",
               res.error().message().c_str());
         return -res.error().code();
@@ -626,7 +630,7 @@ int BpfHandler::tagSocket(int sockFd, uint32_t tag, uid_t chargeUid, uid_t realU
     // should be fine to concurrently update the map while eBPF program is running.
     UidTagValue newKey = {.uid = (uint32_t)chargeUid, .tag = tag};
     res = mCookieTagMap.writeValue(sock_cookie, newKey, BPF_ANY);
-    if (!res.ok()) {
+    if (!res.has_value()) {
         ALOGE("Failed to tag the socket: %s", res.error().message().c_str());
         return -res.error().code();
     }
@@ -641,7 +645,7 @@ int BpfHandler::untagSocket(int sockFd) {
 
     if (!mCookieTagMap.isValid()) return -EPERM;
     Result<void> res = mCookieTagMap.deleteValue(sock_cookie);
-    if (!res.ok()) {
+    if (!res.has_value()) {
         const int err = res.error().code();
         if (err != ENOENT) ALOGE("Failed to untag socket: %s", res.error().message().c_str());
         return -err;

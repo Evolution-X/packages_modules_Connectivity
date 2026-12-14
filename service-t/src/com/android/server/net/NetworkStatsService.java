@@ -186,15 +186,17 @@ import com.android.net.module.util.BpfMap;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.DeviceConfigUtils;
 import com.android.net.module.util.IBpfMap;
+import com.android.net.module.util.IBlob;
 import com.android.net.module.util.LocationPermissionChecker;
 import com.android.net.module.util.NetworkStatsUtils;
 import com.android.net.module.util.PermissionUtils;
+import com.android.net.module.util.SdkUtil;
 import com.android.net.module.util.SharedLog;
 import com.android.net.module.util.SkDestroyListener;
 import com.android.net.module.util.Struct;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.S64;
-import com.android.net.module.util.Struct.U8;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.S64;
+import com.android.net.module.util.U8;
 import com.android.net.module.util.TerribleErrorLog;
 import com.android.net.module.util.bpf.CookieTagMapValue;
 import com.android.net.module.util.netlink.InetDiagMessage;
@@ -318,7 +320,7 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             "trafficstats_cache_expiry_duration_ms";
     static final String TRAFFIC_STATS_CACHE_MAX_ENTRIES_NAME =
             "trafficstats_cache_max_entries";
-    static final int DEFAULT_TRAFFIC_STATS_CACHE_EXPIRY_DURATION_MS = 1000;
+    static final int DEFAULT_TRAFFIC_STATS_CACHE_EXPIRY_DURATION_MS = 950;
     static final int DEFAULT_TRAFFIC_STATS_CACHE_MAX_ENTRIES = 400;
     /**
      * The delay time between to network stats update intents.
@@ -701,15 +703,20 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
         mBroadcastNetworkStatsUpdatedRateLimitEnabled =
                 mDeps.enabledBroadcastNetworkStatsUpdatedRateLimiting(mContext);
 
-        mSkDestroyListener = mDeps.makeSkDestroyListener((message) -> {
-            final StructInetDiagSockId sockId = message.inetDiagMsg.id;
-            try {
-                mCookieTagMap.deleteEntry(new S64(sockId.cookie));
-            } catch (ErrnoException e) {
-                Log.e(TAG, "Failed to delete CookieTagMap entry for " + sockId.cookie  + ": " + e);
-            }
-        }, mHandler);
-        mHandler.post(mSkDestroyListener::start);
+        if (mDeps.isAtLeast25Q4()) {
+            mSkDestroyListener = null;
+        } else {
+            mSkDestroyListener = mDeps.makeSkDestroyListener((message) -> {
+                final StructInetDiagSockId sockId = message.inetDiagMsg.id;
+                try {
+                    mCookieTagMap.deleteEntry(new S64(sockId.cookie));
+                } catch (ErrnoException e) {
+                    Log.e(TAG, "Failed to delete CookieTagMap entry for "
+                            + sockId.cookie + ": " + e);
+                }
+            }, mHandler);
+            mHandler.post(mSkDestroyListener::start);
+        }
     }
 
     /**
@@ -934,6 +941,13 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
                 Handler handler) {
             return SkDestroyListener.makeSkDestroyListener(consumer, handler,
                     new SharedLog(MAX_SOCKET_DESTROY_LISTENER_LOGS, TAG));
+        }
+
+        /**
+         * Checks if the device is running on a release version of Android 16 QPR2 / 25Q4 or newer.
+         */
+        public boolean isAtLeast25Q4() {
+            return SdkUtil.isAtLeast25Q4();
         }
 
         /**
@@ -1169,17 +1183,19 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
         final int targetAttempts = mDeps.getUseFastDataInputTargetAttempts();
         int successes = 0;
         int fallbacks = 0;
-        try {
-            successes = mFastDataInputSuccessesCounter.get();
-            // Fallbacks counter would be set to non-zero value to indicate the reading was
-            // not successful.
-            fallbacks = mFastDataInputFallbacksCounter.get();
-        } catch (IOException e) {
-            TerribleErrorLog.logTerribleError(ConnectivityStatsLog::write,
-                    "Failed to read counters, skip: " + e,
-                    CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED,
-                    CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_NETWORK_STATS_FAST_DATA_INPUT_COUNTERS_READ_ERROR);
-            useFastDataInput = false;
+        if (useFastDataInput) {
+            try {
+                successes = mFastDataInputSuccessesCounter.get();
+                // Fallbacks counter would be set to non-zero value to indicate the reading was
+                // not successful.
+                fallbacks = mFastDataInputFallbacksCounter.get();
+            } catch (IOException e) {
+                TerribleErrorLog.logTerribleError(ConnectivityStatsLog::write,
+                        "Failed to read counters, skip: " + e,
+                        CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED,
+                        CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_NETWORK_STATS_FAST_DATA_INPUT_COUNTERS_READ_ERROR);
+                useFastDataInput = false;
+            }
         }
 
         final boolean doComparison;
@@ -3012,7 +3028,10 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             pw.println();
             pw.print(NETSTATS_IMPORT_LEGACY_TARGET_ATTEMPTS, mDeps.getImportLegacyTargetAttempts());
             pw.println();
-            if (mDeps.getStoreFilesInApexData()) {
+            if (mDeps.getStoreFilesInApexData()
+                    && mImportLegacyAttemptsCounter != null
+                    && mImportLegacySuccessesCounter != null
+                    && mImportLegacyFallbacksCounter != null) {
                 try {
                     pw.print("platform legacy stats import attempts count",
                             mImportLegacyAttemptsCounter.get());
@@ -3032,13 +3051,15 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             pw.print(NETSTATS_FASTDATAINPUT_TARGET_ATTEMPTS,
                     mDeps.getUseFastDataInputTargetAttempts());
             pw.println();
-            try {
-                pw.print("FastDataInput successes", mFastDataInputSuccessesCounter.get());
-                pw.println();
-                pw.print("FastDataInput fallbacks", mFastDataInputFallbacksCounter.get());
-                pw.println();
-            } catch (IOException e) {
-                pw.println("(failed to dump FastDataInput counters)");
+            if (mFastDataInputSuccessesCounter != null && mFastDataInputFallbacksCounter != null) {
+                try {
+                    pw.print("FastDataInput successes", mFastDataInputSuccessesCounter.get());
+                    pw.println();
+                    pw.print("FastDataInput fallbacks", mFastDataInputFallbacksCounter.get());
+                    pw.println();
+                } catch (IOException e) {
+                    pw.println("(failed to dump FastDataInput counters)");
+                }
             }
             pw.print("trafficstats.client.cache.config",
                     mTrafficStatsRateLimitCacheClientSideConfig);
@@ -3182,11 +3203,13 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             dumpIfaceStatsMapLocked(pw);
             pw.decreaseIndent();
 
-            pw.println();
-            pw.println("SkDestroyListener logs:");
-            pw.increaseIndent();
-            mSkDestroyListener.dump(pw);
-            pw.decreaseIndent();
+            if (mSkDestroyListener != null) {
+                pw.println();
+                pw.println("SkDestroyListener logs:");
+                pw.increaseIndent();
+                mSkDestroyListener.dump(pw);
+                pw.decreaseIndent();
+            }
 
             pw.println();
             pw.println("NetworkStatsFactory logs:");
@@ -3214,7 +3237,7 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
         proto.flush();
     }
 
-    private <K extends Struct, V extends Struct> void dumpRawMap(IBpfMap<K, V> map,
+    private <K extends IBlob, V extends IBlob> void dumpRawMap(IBpfMap<K, V> map,
             IndentingPrintWriter pw) throws ErrnoException {
         if (map == null) {
             pw.println("Map is null");
@@ -3694,6 +3717,12 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
         public long getBroadcastNetworkStatsUpdateDelayMs() {
             return BROADCAST_NETWORK_STATS_UPDATED_DELAY_MS;
         }
+    }
+
+    @Nullable
+    @VisibleForTesting
+    public SkDestroyListener getSkDestroyListenerForTest() {
+        return mSkDestroyListener;
     }
 
     // TODO: Read stats by using BpfNetMapsReader.

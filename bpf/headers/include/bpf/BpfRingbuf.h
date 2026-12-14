@@ -22,12 +22,13 @@
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
-#include <utils/Log.h>
+#include <android/log.h>
 
 #include "BpfSyscallWrappers.h"
-#include "bpf/BpfUtils.h"
+#include "bpf/KernelUtils.h"
 
 #include <atomic>
+#include <type_traits>
 
 namespace android {
 namespace bpf {
@@ -66,11 +67,30 @@ class BpfRingbufBase {
     mDataPtr = nullptr;
   }
 
-  bool isEmpty(void);
-  bool discard(void);
+  bool isEmpty(void) {
+    uint64_t prod_pos = mProducerPtr->load(std::memory_order_relaxed);
+    uint64_t cons_pos = mConsumerPtr->load(std::memory_order_relaxed);
+    return kernel_ulong_equal(prod_pos, cons_pos);
+  }
+
+  // returns true if anything was discarded
+  bool discard(void) {
+    uint64_t prod_pos = mProducerPtr->load(std::memory_order_acquire);
+    uint64_t cons_pos = mConsumerPtr->load(std::memory_order_relaxed);
+    mConsumerPtr->store(prod_pos, std::memory_order_release);
+    return kernel_ulong_unequal(prod_pos, cons_pos);
+  }
 
   // returns !isEmpty() for convenience
-  bool wait(int timeout_ms = -1);
+  bool wait(int timeout_ms = -1) {
+    // possible optimization: if (!isEmpty()) return true;
+    struct pollfd pfd = {  // 1-element array
+      .fd = mRingFd.get(),
+      .events = POLLIN,
+    };
+    (void)poll(&pfd, 1, timeout_ms);  // 'best effort' poll
+    return !isEmpty();
+  }
 
   size_t maxCapacityBytes() const { return maxEntries(); }
 
@@ -93,8 +113,9 @@ class BpfRingbufBase {
   // Full construction that aborts on error (use Create/Init to handle errors).
   BpfRingbufBase(const char *path, size_t value_size)
     : mValueSize(value_size) {
-    if (auto status = Init(path); !status.ok()) {
-      ALOGE("BpfRingbuf init failed: %s", status.error().message().c_str());
+    if (auto status = Init(path); !status.has_value()) {
+      __android_log_print(ANDROID_LOG_ERROR, "BpfRingbuf", "BpfRingbuf init failed: %s",
+                          status.error().message().c_str());
       abort();
     }
   }
@@ -127,6 +148,7 @@ class BpfRingbufBase {
   inline static const size_t mPageSize = isX86() ? 4096 : getpagesize();
   unsigned long mPosMask = -1uL;  // == max_entries - 1
   size_t maxEntries() const { return mPosMask + 1; }
+  const void *dataPtr() const { return mDataPtr; }
   size_t dataSize() const { return 2 * maxCapacityBytes(); }
   unique_fd mRingFd;
 
@@ -157,43 +179,6 @@ class BpfRingbufBase {
   static_assert(sizeof(std::atomic_uint64_t) == sizeof(uint64_t));
   static_assert(sizeof(std::atomic_uint32_t) == sizeof(uint32_t));
 };
-
-// This is a class wrapper for eBPF ring buffers. An eBPF ring buffer is a
-// special type of eBPF map used for sending messages from eBPF to userspace.
-// The implementation relies on fast shared memory and atomics for the producer
-// and consumer management. Ring buffers are a faster alternative to eBPF perf
-// buffers.
-//
-// This class is thread compatible, but not thread safe.
-//
-// Note: A kernel eBPF ring buffer may be accessed by both kernel and userspace
-// processes at the same time. However, the userspace consumers of a given ring
-// buffer all share a single read pointer. There is no guarantee which readers
-// will read which messages.
-template <typename Value>
-class BpfRingbuf : public BpfRingbufBase {
- public:
-  using MessageCallback = std::function<void(const Value&)>;
-
-  // Creates a ringbuffer wrapper from a pinned path. This initialization will
-  // abort on error. To handle errors, initialize with Create instead.
-  BpfRingbuf(const char *path) : BpfRingbufBase(path, sizeof(Value)) {}
-
-  // Creates a ringbuffer wrapper from a pinned path. There are no guarantees
-  // that the ringbuf outputs messaged of type `Value`, only that they are the
-  // same size. Size is only checked in ConsumeAll.
-  static Result<std::unique_ptr<BpfRingbuf<Value>>> Create(const char *path);
-
-  // Consumes all messages from the ring buffer, passing them to the callback.
-  // Returns the number of messages consumed or a non-ok result on error. If the
-  // ring buffer has no pending messages an OK result with count 0 is returned.
-  Result<int> ConsumeAll(const MessageCallback& callback);
-
- protected:
-  // Empty ctor for use by Create.
-  BpfRingbuf() : BpfRingbufBase(sizeof(Value)) {}
-};
-
 
 inline Result<void> BpfRingbufBase::Init(const char *path) {
   mRingFd.reset(mapRetrieveExclusiveRW(path));
@@ -237,30 +222,6 @@ inline Result<void> BpfRingbufBase::Init(const char *path) {
   return {};
 }
 
-inline bool BpfRingbufBase::isEmpty(void) {
-  uint64_t prod_pos = mProducerPtr->load(std::memory_order_relaxed);
-  uint64_t cons_pos = mConsumerPtr->load(std::memory_order_relaxed);
-  return kernel_ulong_equal(prod_pos, cons_pos);
-}
-
-// returns true if anything was discarded
-inline bool BpfRingbufBase::discard(void) {
-  uint64_t prod_pos = mProducerPtr->load(std::memory_order_acquire);
-  uint64_t cons_pos = mConsumerPtr->load(std::memory_order_relaxed);
-  mConsumerPtr->store(prod_pos, std::memory_order_release);
-  return kernel_ulong_unequal(prod_pos, cons_pos);
-}
-
-inline bool BpfRingbufBase::wait(int timeout_ms) {
-  // possible optimization: if (!isEmpty()) return true;
-  struct pollfd pfd = {  // 1-element array
-    .fd = mRingFd.get(),
-    .events = POLLIN,
-  };
-  (void)poll(&pfd, 1, timeout_ms);  // 'best effort' poll
-  return !isEmpty();
-}
-
 inline Result<int> BpfRingbufBase::ConsumeAll(const std::function<void(const void*)>& callback) {
   int64_t count = 0;
   uint64_t prod_pos = mProducerPtr->load(std::memory_order_acquire);
@@ -301,55 +262,80 @@ inline Result<int> BpfRingbufBase::ConsumeAll(const std::function<void(const voi
   return count;
 }
 
-template <typename Value>
-inline Result<std::unique_ptr<BpfRingbuf<Value>>> BpfRingbuf<Value>::Create(const char *path) {
-  auto rb = std::unique_ptr<BpfRingbuf>(new BpfRingbuf);
-  if (auto status = rb->Init(path); !status.ok()) return status.error();
-  return rb;
-}
+template <typename Derived = void>
+class BpfRingbufSizedTemplate : public BpfRingbufBase {
+  using ReturnType =
+      std::conditional_t<std::is_void_v<Derived>, BpfRingbufSizedTemplate<void>, Derived>;
 
-template <typename Value>
-inline Result<int> BpfRingbuf<Value>::ConsumeAll(const MessageCallback& callback) {
-  return BpfRingbufBase::ConsumeAll([&](const void *value) {
-    callback(*reinterpret_cast<const Value*>(value));
-  });
-}
-
-class BpfRingbufSized : public BpfRingbufBase {
  public:
   using MessageCallback = std::function<void(const void*)>;
 
   // Creates a ringbuffer wrapper from a pinned path. This initialization will
   // abort on error. To handle errors, initialize with Create instead.
-  BpfRingbufSized(const char* path, size_t value_size) : BpfRingbufBase(path, value_size) {}
+  BpfRingbufSizedTemplate(const char* path, size_t value_size)
+      : BpfRingbufBase(path, value_size) {}
 
   // Creates a ringbuffer wrapper from a pinned path. There are no guarantees
-  // that the ringbuf outputs messaged of type `Value`, only that they are the
-  // same size. Size is only checked in ConsumeAll.
-  static base::Result<std::unique_ptr<BpfRingbufSized>> Create(const char* path, size_t value_size);
+  // that the ringbuf outputs messages of the expected size.
+  // Size is only checked in ConsumeAll.
+  template <typename... Args>
+  static Result<std::unique_ptr<ReturnType>> Create(const char* path, Args&&... args) {
+    auto rb = std::unique_ptr<ReturnType>(new ReturnType(std::forward<Args>(args)...));
+    if (auto status = rb->Init(path); !status.has_value()) return status.error();
+    return rb;
+  }
 
   // Consumes all messages from the ring buffer, passing them to the callback.
   // Returns the number of messages consumed or a non-ok result on error. If the
   // ring buffer has no pending messages an OK result with count 0 is returned.
-  base::Result<int> ConsumeAll(const MessageCallback& callback);
+  Result<int> ConsumeAll(const MessageCallback& callback) {
+    return BpfRingbufBase::ConsumeAll(callback);
+  }
 
  protected:
-  // Empty ctor for use by Create.
-  BpfRingbufSized(size_t value_size) : BpfRingbufBase(value_size) {}
+  // Non-initializing constructor for use by Create.
+  explicit BpfRingbufSizedTemplate(size_t value_size) : BpfRingbufBase(value_size) {}
 };
 
-inline base::Result<std::unique_ptr<BpfRingbufSized>>
-BpfRingbufSized::Create(const char* path, size_t value_size) {
-  auto rb = std::unique_ptr<BpfRingbufSized>(new BpfRingbufSized(value_size));
-  if (auto status = rb->Init(path); !status.ok()) return status.error();
-  return rb;
-}
+using BpfRingbufSized = BpfRingbufSizedTemplate<>;
 
-inline base::Result<int> BpfRingbufSized::ConsumeAll(const MessageCallback& callback) {
-  return BpfRingbufBase::ConsumeAll([&](const void* value) {
-    callback(value);
-  });
-}
+// This is a class wrapper for eBPF ring buffers. An eBPF ring buffer is a
+// special type of eBPF map used for sending messages from eBPF to userspace.
+// The implementation relies on fast shared memory and atomics for the producer
+// and consumer management. Ring buffers are a faster alternative to eBPF perf
+// buffers.
+//
+// This class is thread compatible, but not thread safe.
+//
+// Note: A kernel eBPF ring buffer may be accessed by both kernel and userspace
+// processes at the same time. However, the userspace consumers of a given ring
+// buffer all share a single read pointer. There is no guarantee which readers
+// will read which messages.
+template <typename Value>
+class BpfRingbuf : public BpfRingbufSizedTemplate<BpfRingbuf<Value>> {
+  friend class BpfRingbufSizedTemplate<BpfRingbuf<Value>>;
+
+ public:
+  using MessageCallback = std::function<void(const Value&)>;
+
+  // Creates a ringbuffer wrapper from a pinned path. This initialization will
+  // abort on error. To handle errors, initialize with Create instead.
+  explicit BpfRingbuf(const char *path)
+      : BpfRingbufSizedTemplate<BpfRingbuf<Value>>(path, sizeof(Value)) {}
+
+  // Consumes all messages from the ring buffer, passing them to the callback.
+  // Returns the number of messages consumed or a non-ok result on error. If the
+  // ring buffer has no pending messages an OK result with count 0 is returned.
+  Result<int> ConsumeAll(const MessageCallback& callback) {
+    return BpfRingbufBase::ConsumeAll([&](const void *value) {
+      callback(*reinterpret_cast<const Value*>(value));
+    });
+  }
+
+ protected:
+  // Non-initializing constructor for use by Create.
+  BpfRingbuf() : BpfRingbufSizedTemplate<BpfRingbuf<Value>>(sizeof(Value)) {}
+};
 
 }  // namespace bpf
 }  // namespace android

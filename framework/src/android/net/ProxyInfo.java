@@ -16,6 +16,7 @@
 
 package android.net;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.compat.annotation.UnsupportedAppUsage;
@@ -23,12 +24,17 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.text.TextUtils;
 
+import android.app.compat.CompatChanges;
+import android.net.connectivity.ConnectivityCompatChanges;
+
 import com.android.net.module.util.ProxyUtils;
 
 import java.net.InetSocketAddress;
 import java.net.URLConnection;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Describes a proxy configuration.
@@ -51,17 +57,13 @@ public class ProxyInfo implements Parcelable {
     @NonNull
     private final Uri mPacFileUrl;
 
-    /**
-     *@hide
-     */
+    @Hide
     public static final String LOCAL_EXCL_LIST = "";
-    /**
-     *@hide
-     */
+
+    @Hide
     public static final int LOCAL_PORT = -1;
-    /**
-     *@hide
-     */
+
+    @Hide
     public static final String LOCAL_HOST = "localhost";
 
     /**
@@ -105,8 +107,8 @@ public class ProxyInfo implements Parcelable {
 
     /**
      * Create a ProxyProperties that points at a HTTP Proxy.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public ProxyInfo(String host, int port, String exclList) {
         mHost = host;
@@ -118,8 +120,8 @@ public class ProxyInfo implements Parcelable {
 
     /**
      * Create a ProxyProperties that points at a PAC URL.
-     * @hide
      */
+    @Hide
     public ProxyInfo(@NonNull Uri pacFileUrl) {
         mHost = LOCAL_HOST;
         mPort = LOCAL_PORT;
@@ -133,8 +135,8 @@ public class ProxyInfo implements Parcelable {
 
     /**
      * Only used in PacProxyService after Local Proxy is bound.
-     * @hide
      */
+    @Hide
     public ProxyInfo(@NonNull Uri pacFileUrl, int localProxyPort) {
         mHost = LOCAL_HOST;
         mPort = localProxyPort;
@@ -181,9 +183,7 @@ public class ProxyInfo implements Parcelable {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public InetSocketAddress getSocketAddress() {
         InetSocketAddress inetSocketAddress = null;
         try {
@@ -226,8 +226,8 @@ public class ProxyInfo implements Parcelable {
 
     /**
      * comma separated
-     * @hide
      */
+    @Hide
     @Nullable
     public String getExclusionListAsString() {
         return mExclusionList;
@@ -243,9 +243,7 @@ public class ProxyInfo implements Parcelable {
                 mExclusionList == null ? "" : mExclusionList);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public java.net.Proxy makeProxy() {
         java.net.Proxy proxy = java.net.Proxy.NO_PROXY;
         if (mHost != null) {
@@ -259,9 +257,9 @@ public class ProxyInfo implements Parcelable {
     }
 
     /**
-     * @hide
      * @return whether this proxy uses a Proxy Auto Configuration URL.
      */
+    @Hide
     public boolean isPacProxy() {
         return !Uri.EMPTY.equals(mPacFileUrl);
     }
@@ -289,31 +287,23 @@ public class ProxyInfo implements Parcelable {
 
     @Override
     public boolean equals(@Nullable Object o) {
+        if (!CompatChanges.isChangeEnabled(
+                ConnectivityCompatChanges.ENFORCE_SYMMETRIC_PROXY_INFO_EQUALITY)) {
+            return legacyEquals(o);
+        }
+        if (this == o) return true;
         if (!(o instanceof ProxyInfo)) return false;
-        ProxyInfo p = (ProxyInfo)o;
-        // If PAC URL is present in either then they must be equal.
-        // Other parameters will only be for fall back.
-        if (!Uri.EMPTY.equals(mPacFileUrl)) {
-            return mPacFileUrl.equals(p.getPacFileUrl()) && mPort == p.mPort;
-        }
-        if (!Uri.EMPTY.equals(p.mPacFileUrl)) {
-            return false;
-        }
-        if (mExclusionList != null && !mExclusionList.equals(p.getExclusionListAsString())) {
-            return false;
-        }
-        if (mHost != null && p.getHost() != null && mHost.equals(p.getHost()) == false) {
-            return false;
-        }
-        if (mHost != null && p.mHost == null) return false;
-        if (mHost == null && p.mHost != null) return false;
-        if (mPort != p.mPort) return false;
-        return true;
+        ProxyInfo p = (ProxyInfo) o;
+
+        return mPort == p.mPort
+                && Objects.equals(mPacFileUrl, p.mPacFileUrl)
+                && Objects.equals(mHost, p.mHost)
+                && Objects.equals(mExclusionList, p.mExclusionList)
+                && Arrays.equals(mParsedExclusionList, p.mParsedExclusionList);
     }
 
     /**
      * Implement the Parcelable interface
-     * @hide
      */
     public int describeContents() {
         return 0;
@@ -324,14 +314,24 @@ public class ProxyInfo implements Parcelable {
      * generate hashcode based on significant fields
      */
     public int hashCode() {
-        return ((null == mHost) ? 0 : mHost.hashCode())
-                + ((null == mExclusionList) ? 0 : mExclusionList.hashCode())
-                + mPort;
+        if (CompatChanges.isChangeEnabled(
+                ConnectivityCompatChanges.ENFORCE_SYMMETRIC_PROXY_INFO_EQUALITY)) {
+            int result = 1;
+            result = 31 * result + mPort;
+            result = 31 * result + Objects.hashCode(mPacFileUrl);
+            result = 31 * result + Objects.hashCode(mHost);
+            result = 31 * result + Objects.hashCode(mExclusionList);
+            result = 31 * result + Arrays.hashCode(mParsedExclusionList);
+            return result;
+        } else {
+            return ((null == mHost) ? 0 : mHost.hashCode())
+                    + ((null == mExclusionList) ? 0 : mExclusionList.hashCode())
+                    + mPort;
+        }
     }
 
     /**
      * Implement the Parcelable interface.
-     * @hide
      */
     public void writeToParcel(Parcel dest, int flags) {
         if (!Uri.EMPTY.equals(mPacFileUrl)) {
@@ -377,4 +377,27 @@ public class ProxyInfo implements Parcelable {
                 return new ProxyInfo[size];
             }
         };
+
+    private boolean legacyEquals(@Nullable Object o) {
+        if (!(o instanceof ProxyInfo)) return false;
+        ProxyInfo p = (ProxyInfo)o;
+        // If PAC URL is present in either then they must be equal.
+        // Other parameters will only be for fall back.
+        if (!Uri.EMPTY.equals(mPacFileUrl)) {
+            return mPacFileUrl.equals(p.getPacFileUrl()) && mPort == p.mPort;
+        }
+        if (!Uri.EMPTY.equals(p.mPacFileUrl)) {
+            return false;
+        }
+        if (mExclusionList != null && !mExclusionList.equals(p.getExclusionListAsString())) {
+            return false;
+        }
+        if (mHost != null && p.getHost() != null && mHost.equals(p.getHost()) == false) {
+            return false;
+        }
+        if (mHost != null && p.mHost == null) return false;
+        if (mHost == null && p.mHost != null) return false;
+        if (mPort != p.mPort) return false;
+        return true;
+    }
 }

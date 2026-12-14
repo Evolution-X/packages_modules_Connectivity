@@ -15,6 +15,8 @@
  */
 package com.android.server.net.ct;
 
+import android.content.Intent;
+
 /** Class holding the constants used by the CT feature. */
 final class Config {
 
@@ -22,6 +24,7 @@ final class Config {
     static final boolean DEBUG = false;
 
     public static final String INSTALL_COMPLETE_ACTION = "android.intent.action.INSTALL_COMPLETE";
+    public static final Intent INSTALL_COMPLETE = new Intent(Config.INSTALL_COMPLETE_ACTION);
 
     // CT paths
     static final String CT_ROOT_DIRECTORY_PATH = "/data/misc/keychain/ct/";
@@ -38,11 +41,6 @@ final class Config {
     static final String METADATA_DOWNLOAD_ID = "metadata_download_id";
     static final String PUBLIC_KEY_DOWNLOAD_ID = "public_key_download_id";
 
-    // Compatibility Version v2
-    static final String COMPATIBILITY_VERSION_V2 = "v2";
-    static final String URL_PREFIX_V2 = URL_PREFIX + COMPATIBILITY_VERSION_V2 + "/";
-    static final String URL_LOG_LIST_V2 = URL_PREFIX_V2 + "log_list.json";
-    static final String URL_SIGNATURE_V2 = URL_PREFIX_V2 + "log_list.sig";
 
     // Compatibility Version v3
     static final String COMPATIBILITY_VERSION_V3 = "v3";

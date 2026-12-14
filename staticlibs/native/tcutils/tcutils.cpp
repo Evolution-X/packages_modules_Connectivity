@@ -362,7 +362,6 @@ const sockaddr_nl KERNEL_NLADDR = {AF_NETLINK, 0, 0, 0};
 const uint16_t NETLINK_REQUEST_FLAGS = NLM_F_REQUEST | NLM_F_ACK;
 
 int sendAndProcessNetlinkResponse(const void *req, int len, bool enoent_ok) {
-  // TODO: use unique_fd instead of ScopeGuard
   unique_fd fd(socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE));
   if (!fd.ok()) {
     int error = errno;
@@ -372,20 +371,20 @@ int sendAndProcessNetlinkResponse(const void *req, int len, bool enoent_ok) {
   }
 
   static constexpr int on = 1;
-  if (setsockopt(fd, SOL_NETLINK, NETLINK_CAP_ACK, &on, sizeof(on))) {
+  if (setsockopt(fd.get(), SOL_NETLINK, NETLINK_CAP_ACK, &on, sizeof(on))) {
     int error = errno;
     ALOGE("setsockopt(fd, SOL_NETLINK, NETLINK_CAP_ACK, 1): %d", error);
     return -error;
   }
 
-  if (setsockopt(fd, SOL_NETLINK, NETLINK_EXT_ACK, &on, sizeof(on))) {
+  if (setsockopt(fd.get(), SOL_NETLINK, NETLINK_EXT_ACK, &on, sizeof(on))) {
     int error = errno;
     ALOGW("setsockopt(fd, SOL_NETLINK, NETLINK_EXT_ACK, 1): %d", error);
     // will fail on 4.9 kernels so don't: return -error;
   }
 
   // this is needed to get valid strace netlink parsing, it allocates the pid
-  if (bind(fd, (const struct sockaddr *)&KERNEL_NLADDR,
+  if (bind(fd.get(), (const struct sockaddr *)&KERNEL_NLADDR,
            sizeof(KERNEL_NLADDR))) {
     int error = errno;
     ALOGE("bind(fd, {AF_NETLINK, 0, 0}: %d)", error);
@@ -393,14 +392,14 @@ int sendAndProcessNetlinkResponse(const void *req, int len, bool enoent_ok) {
   }
 
   // we do not want to receive messages from anyone besides the kernel
-  if (connect(fd, (const struct sockaddr *)&KERNEL_NLADDR,
+  if (connect(fd.get(), (const struct sockaddr *)&KERNEL_NLADDR,
               sizeof(KERNEL_NLADDR))) {
     int error = errno;
     ALOGE("connect(fd, {AF_NETLINK, 0, 0}): %d", error);
     return -error;
   }
 
-  int rv = send(fd, req, len, 0);
+  int rv = send(fd.get(), req, len, 0);
 
   if (rv == -1) {
     int error = errno;
@@ -417,10 +416,10 @@ int sendAndProcessNetlinkResponse(const void *req, int len, bool enoent_ok) {
   struct {
     nlmsghdr h;
     nlmsgerr e;
-    char buf[256];
+    char buf[1024];
   } resp = {};
 
-  rv = recv(fd, &resp, sizeof(resp), MSG_TRUNC);
+  rv = recv(fd.get(), &resp, sizeof(resp), MSG_TRUNC);
 
   if (rv == -1) {
     int error = errno;
@@ -445,12 +444,52 @@ int sendAndProcessNetlinkResponse(const void *req, int len, bool enoent_ok) {
     return -ENOMSG;
   }
 
-  if (resp.e.error == -ENOENT) {
-    if (!enoent_ok) ALOGE("NLMSG_ERROR message returned ENOENT");
-  } else if (resp.e.error) {
-    ALOGE("NLMSG_ERROR message return error: %d", resp.e.error);
+  int error = resp.e.error;
+
+  if (!error) return 0;  // success
+
+  if (error == -ENOENT && enoent_ok) return -ENOENT;  // somewhat expected
+
+  const char *extAckMsg = nullptr;
+  int extAckLen = 0;
+  const uint32_t *extAckOffs = nullptr;
+
+  if (resp.h.nlmsg_flags & NLM_F_ACK_TLVS) {
+    size_t hlen = (resp.h.nlmsg_flags & NLM_F_CAPPED)
+                      ? sizeof(struct nlmsgerr)
+                      : (sizeof(int) + resp.e.msg.nlmsg_len);
+    size_t totalHdrLen = NLMSG_LENGTH(NLMSG_ALIGN(hlen));
+    size_t availableLen = (resp.h.nlmsg_len < sizeof(resp)) ? resp.h.nlmsg_len : sizeof(resp);
+    if (availableLen > totalHdrLen) {
+      int alen = availableLen - totalHdrLen;
+      for (const auto *attr = reinterpret_cast<const struct rtattr *>(
+               reinterpret_cast<const char *>(&resp) + totalHdrLen);
+           RTA_OK(attr, alen); attr = RTA_NEXT(attr, alen)) {
+        uint16_t type = attr->rta_type & NLA_TYPE_MASK;
+        if (type == NLMSGERR_ATTR_MSG) {
+          extAckMsg = reinterpret_cast<const char *>(RTA_DATA(attr));
+          extAckLen = RTA_PAYLOAD(attr);
+        } else if (type == NLMSGERR_ATTR_OFFS && RTA_PAYLOAD(attr) >= sizeof(uint32_t)) {
+          extAckOffs = reinterpret_cast<const uint32_t *>(RTA_DATA(attr));
+        }
+      }
+    }
   }
-  return resp.e.error; // returns 0 on success
+
+  if (extAckMsg && extAckOffs) {
+    ALOGE("NLMSG_ERROR message return error: %d (%s), extack: %.*s (offset %u)",
+          error, strerror(-error), extAckLen, extAckMsg, *extAckOffs);
+  } else if (extAckMsg) {
+    ALOGE("NLMSG_ERROR message return error: %d (%s), extack: %.*s",
+          error, strerror(-error), extAckLen, extAckMsg);
+  } else if (extAckOffs) {
+    ALOGE("NLMSG_ERROR message return error: %d (%s), extack offset: %u",
+          error, strerror(-error), *extAckOffs);
+  } else {
+    ALOGE("NLMSG_ERROR message return error: %d (%s)", error, strerror(-error));
+  }
+
+  return error;
 }
 
 int hardwareAddressType(const char *interface) {
@@ -467,7 +506,7 @@ int hardwareAddressType(const char *interface) {
   // match a truncated interface if one were to exist.
   strncpy(ifr.ifr_name, interface, sizeof(ifr.ifr_name));
 
-  if (ioctl(fd, SIOCGIFHWADDR, &ifr, sizeof(ifr))) {
+  if (ioctl(fd.get(), SIOCGIFHWADDR, &ifr, sizeof(ifr))) {
     return -errno;
   }
   return ifr.ifr_hwaddr.sa_family;
@@ -641,7 +680,7 @@ int tcAddBpfFilter(int ifIndex, bool ingress, uint16_t prio, uint16_t proto,
                               .nla_len = sizeof(req.options.fd),
                               .nla_type = TCA_BPF_FD,
                           },
-                      .u32 = static_cast<__u32>(bpfFd),
+                      .u32 = static_cast<__u32>(bpfFd.get()),
                   },
               .name =
                   {

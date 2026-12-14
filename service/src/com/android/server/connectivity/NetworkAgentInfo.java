@@ -35,6 +35,7 @@ import static com.android.net.module.util.FrameworkConnectivityStatsLog.CORE_NET
 import static com.android.net.module.util.FrameworkConnectivityStatsLog.CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_DISALLOW_BYPASS_VPN_FOR_DELEGATE_UID_ENOENT;
 import static com.android.net.module.util.FrameworkConnectivityStatsLog.CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_DISALLOW_BYPASS_PRIVATE_DNS_FOR_DELEGATE_UID_ENOENT;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.Context;
@@ -64,7 +65,6 @@ import android.net.QosFilterParcelable;
 import android.net.QosSession;
 import android.net.TcpKeepalivePacketData;
 import android.os.Handler;
-import android.util.Range;
 import android.os.IBinder;
 import android.os.Message;
 import android.os.RemoteException;
@@ -74,12 +74,13 @@ import android.telephony.data.EpsBearerQosSessionAttributes;
 import android.telephony.data.NrQosSessionAttributes;
 import android.util.ArrayMap;
 import android.util.ArraySet;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 import android.util.Pair;
+import android.util.Range;
 import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.internal.util.WakeupMessage;
 import com.android.net.module.util.FrameworkConnectivityStatsLog;
 import com.android.net.module.util.HandlerUtils;
@@ -430,6 +431,13 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
         return mFirstEvaluationConcludedTime;
     }
 
+    /**
+     * @return whether this network is specific to the app that registered the networkAgent.
+     */
+    public boolean isAppSpecificNetwork() {
+        return mIsAppSpecificNetwork;
+    }
+
     // Delay between when the network is disconnected and when the native network is destroyed.
     public int teardownDelayMs;
 
@@ -580,15 +588,15 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
      * Inform ConnectivityService that the agent is half-connected.
      * arg1 = ARG_AGENT_SUCCESS or ARG_AGENT_FAILURE
      * obj = NetworkAgentInfo
-     * @hide
      */
+    @Hide
     public static final int EVENT_AGENT_REGISTERED = 1002;
 
     /**
      * Inform ConnectivityService that the agent was disconnected.
      * obj = NetworkAgentInfo
-     * @hide
      */
+    @Hide
     public static final int EVENT_AGENT_DISCONNECTED = 1003;
 
     /**
@@ -1021,12 +1029,14 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
 
         @Override
         public void sendLocalNetworkConfig(@NonNull final LocalNetworkConfig config) {
+            Objects.requireNonNull(config);
             mHandler.obtainMessage(NetworkAgent.EVENT_LOCAL_NETWORK_CONFIG_CHANGED,
                     new Pair<>(NetworkAgentInfo.this, config)).sendToTarget();
         }
 
         @Override
         public void sendScore(@NonNull final NetworkScore score) {
+            Objects.requireNonNull(score);
             mHandler.obtainMessage(NetworkAgent.EVENT_NETWORK_SCORE_CHANGED,
                     new Pair<>(NetworkAgentInfo.this, score)).sendToTarget();
         }
@@ -1087,6 +1097,7 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
 
         @Override
         public void sendAddDscpPolicy(final DscpPolicy policy) {
+            Objects.requireNonNull(policy);
             mHandler.obtainMessage(NetworkAgent.EVENT_ADD_DSCP_POLICY,
                     new Pair<>(NetworkAgentInfo.this, policy)).sendToTarget();
         }
@@ -1600,9 +1611,8 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
      * Sets the most recent ConnectivityReport for this network.
      *
      * <p>This should only be called from the ConnectivityService thread.
-     *
-     * @hide
      */
+    @Hide
     public void setConnectivityReport(@NonNull ConnectivityReport connectivityReport) {
         mConnectivityReport = connectivityReport;
     }
@@ -1612,9 +1622,8 @@ public class NetworkAgentInfo implements NetworkRanker.Scoreable {
      * reported yet.
      *
      * <p>This should only be called from the ConnectivityService thread.
-     *
-     * @hide
      */
+    @Hide
     @Nullable
     public ConnectivityReport getConnectivityReport() {
         return mConnectivityReport;

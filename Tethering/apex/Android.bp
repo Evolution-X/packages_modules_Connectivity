@@ -19,30 +19,9 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
-// Defaults to enable/disable java targets which uses development APIs. "enabled" may have a
-// different value depending on the branch.
-java_defaults {
-    name: "ConnectivityNextEnableDefaults",
-    enabled: true,
-}
-
-apex_defaults {
-    name: "ConnectivityApexDefaults",
-    // Tethering app to include in the AOSP apex. Branches that disable the "next" targets may use
-    // a stable tethering app instead, but will generally override the AOSP apex to use updatable
-    // package names and keys, so that apex will be unused anyway.
-    apps: ["TetheringNext"], // Replace to "Tethering" if ConnectivityNextEnableDefaults is false.
-}
-
-enable_tethering_next_apex = true
-// This is a placeholder comment to avoid merge conflicts
-// as the above target may have different "enabled" values
-// depending on the branch
-
 apex {
     name: "com.android.tethering",
     defaults: [
-        "ConnectivityApexDefaults",
         "CronetInTetheringApexDefaults",
         "r-launched-apex-module",
     ],
@@ -64,7 +43,21 @@ apex {
             native_shared_libs: [
                 "libnetd_resolv",
                 "libnetd_updatable",
-            ],
+            ] + select((release_flag("RELEASE_FORCE_USE_QUICHE_0_17"), release_flag("RELEASE_FORCE_USE_QUICHE_0_24")), {
+                (false, false): [
+                    "libresolvrs_doh_ffi",
+                    "libresolvrs_doh_ffi_q24",
+                ],
+                (true, false): [
+                    "libresolvrs_doh_ffi",
+                ],
+                (false, true): [
+                    "libresolvrs_doh_ffi_q24",
+                ],
+                (true, true): [
+                    "error_cannot_force_both_quiche_versions_simultaneously",
+                ],
+            }),
         },
         both: {
             jni_libs: [
@@ -81,22 +74,26 @@ apex {
         "ethtool",
         "netbpfload",
         "ot-daemon",
-        "socketbroker",
     ],
     canned_fs_config: "canned_fs_config",
     bpfs: [
         "clatd.o",
+        "clatd@funcs.o",
         "dscpPolicy.o",
         "dscpPolicy@funcs.o",
         "netd.o",
         "netd@funcs.o",
         "offload.o",
+        "offload@funcs.o",
         "test.o",
+        "test@funcs.o",
     ],
     apps: [
         "ServiceConnectivityResources",
+        "Tethering",
     ],
     prebuilts: [
+        "bpf_source_hash",
         "current_sdkinfo",
         "netbpfload.31rc",
         "netbpfload.33rc",
@@ -118,6 +115,13 @@ apex {
         "Android-Apache-2.0",
         "opensourcerequest",
     ],
+}
+
+prebuilt_root {
+    name: "bpf_source_hash",
+    src: ":bpf_source_hash_gen",
+    filename: "bpf_source_hash",
+    installable: false,
 }
 
 apex_key {
@@ -152,6 +156,7 @@ bootclasspath_fragment {
     apex_available: ["com.android.tethering"],
     dex_preopt: {
         profile: "packages/modules/Connectivity/Tethering/apex/boot-image-profile.txt",
+        nopreload_classes: "packages/modules/Connectivity/Tethering/apex/nopreload-classes",
     },
 
     // The bootclasspath_fragments that provide APIs on which this depends.
@@ -161,6 +166,10 @@ bootclasspath_fragment {
             module: "art-bootclasspath-fragment",
         },
         {
+            // This APEX was added in minor SDK 36.1, so its boot classpath fragment needs
+            // min_sdk_version 36, but we can only depend on it from 37. Hence the build
+            // script packages/modules/common/build/mainline_modules_sdks.py has a
+            // special case to remove this dependency for SDKs targeting 36.
             apex: "com.android.telephonycore",
             module: "com.android.telephony-bootclasspath-fragment",
         },
@@ -227,8 +236,8 @@ systemserverclasspath_fragment {
     apex_available: ["com.android.tethering"],
 }
 
-// Extract the version number of the module from the manifest.json, and zip it as a raw resource for
-// usage in android_test "resource_zips" build rules.
+// Extract the version number of the module from manifest.json or the branch configuration, and zip
+// it as a raw resource for usage in android_test "resource_zips" build rules.
 // The manifest.json is updated with new module versions in release branches when versions are cut.
 java_genrule {
     name: "connectivity-module-version-as-resource-zip",
@@ -240,7 +249,15 @@ java_genrule {
 
     cmd: "mkdir -p $(genDir)/res/raw && " +
         // The manifest has a line with '"version": 361099999'. Grep for the line, then for the int.
-        "grep -Eo '\"version\": *[0-9]+' $(in) | grep -Eo '[0-9]+' > " +
-        "$(genDir)/res/raw/target_module_version && " +
+        "v=$$(grep -Eo '\"version\": *[0-9]+' $(in) | grep -Eo '[0-9]+') && " +
+        // If the result is empty, fail to build.
+        "test -n \"$$v\" && " +
+        // If the result is 0, fetch the version from RELEASE_DEFAULT_UPDATABLE_MODULE_VERSION.
+        "if [ \"$$v\" = \"0\" ]; then v=" +
+        select(release_flag("RELEASE_DEFAULT_UPDATABLE_MODULE_VERSION"), {
+            any @ version: version,
+        }) + "; fi && " +
+        "test -n \"$$v\" && " +
+        "echo \"$$v\" > $(genDir)/res/raw/target_module_version && " +
         "$(location soong_zip) -o $(out) -C $(genDir)/res -D $(genDir)/res",
 }

@@ -16,17 +16,22 @@
 
 package com.android.server;
 
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_SHARED_LOG_DUMP_TOTAL_LENGTH;
+
 import android.annotation.Nullable;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.thread.ThreadNetworkManager;
+import android.os.Process;
 import android.util.Log;
 
 import com.android.modules.utils.build.SdkLevel;
-import com.android.net.module.util.DeviceConfigUtils;
 import com.android.net.module.util.ModuleFlagProvider;
+import com.android.net.module.util.SharedLog;
 import com.android.server.connectivity.ConnectivityModuleFlagProvider;
 import com.android.server.connectivity.ConnectivityNativeService;
+import com.android.server.ethernet.EthernetService;
 import com.android.server.nearby.NearbyService;
 import com.android.server.net.ct.CertificateTransparencyService;
 import com.android.server.thread.ThreadNetworkService;
@@ -41,14 +46,13 @@ public final class ConnectivityServiceInitializer extends SystemService {
     private static final String TAG = ConnectivityServiceInitializer.class.getSimpleName();
     private static final String CONNECTIVITY_SERVICE_INITIALIZER_B_CLASS =
             "com.android.server.ConnectivityServiceInitializerB";
-    private static final String ETHERNET_SUPPORT_NCM = "ethernet_support_ncm";
 
     private final ConnectivityNativeService mConnectivityNative;
     private final ConnectivityService mConnectivity;
     private final IpSecService mIpSecService;
     private final NsdService mNsdService;
     private final NearbyService mNearbyService;
-    private final BaseEthernetServiceImpl mEthernetServiceImpl;
+    private final EthernetService mEthernetService;
     private final ThreadNetworkService mThreadNetworkService;
     private final CertificateTransparencyService mCertificateTransparencyService;
     private final SystemService mConnectivityServiceInitializerB;
@@ -56,9 +60,15 @@ public final class ConnectivityServiceInitializer extends SystemService {
     public ConnectivityServiceInitializer(Context context) {
         super(context);
         ModuleFlagProvider.setFlagProvider(new ConnectivityModuleFlagProvider());
+        SharedLog.setDumpCallback((totalLength) -> ConnectivityStatsLog.write_non_chained(
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED,
+                Process.myUid(),
+                null,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_SHARED_LOG_DUMP_TOTAL_LENGTH,
+                totalLength));
         // Load JNI libraries used by ConnectivityService and its dependencies
         System.loadLibrary("service-connectivity");
-        mEthernetServiceImpl = createEthernetService(context);
+        mEthernetService = createEthernetService(context);
         mConnectivity = new ConnectivityService(context);
         mIpSecService = createIpSecService(context);
         mConnectivityNative = createConnectivityNativeService(context);
@@ -71,9 +81,9 @@ public final class ConnectivityServiceInitializer extends SystemService {
 
     @Override
     public void onStart() {
-        if (mEthernetServiceImpl != null) {
+        if (mEthernetService != null) {
             Log.i(TAG, "Registering " + Context.ETHERNET_SERVICE);
-            publishBinderService(Context.ETHERNET_SERVICE, mEthernetServiceImpl,
+            publishBinderService(Context.ETHERNET_SERVICE, mEthernetService,
                     /* allowIsolated= */ false);
         }
 
@@ -121,8 +131,8 @@ public final class ConnectivityServiceInitializer extends SystemService {
             mNearbyService.onBootPhase(phase);
         }
 
-        if (phase == SystemService.PHASE_SYSTEM_SERVICES_READY && mEthernetServiceImpl != null) {
-            mEthernetServiceImpl.start();
+        if (phase == SystemService.PHASE_SYSTEM_SERVICES_READY && mEthernetService != null) {
+            mEthernetService.start();
         }
 
         if (mThreadNetworkService != null) {
@@ -181,18 +191,14 @@ public final class ConnectivityServiceInitializer extends SystemService {
     }
 
     /**
-     * Return BaseEthernetServiceImpl instance or null if current SDK is lower than T or Ethernet
+     * Return EthernetService instance or null if current SDK is lower than T or Ethernet
      * service isn't necessary.
      */
-    private BaseEthernetServiceImpl createEthernetService(final Context context) {
+    private EthernetService createEthernetService(final Context context) {
         if (!SdkLevel.isAtLeastT() || !mConnectivity.deviceSupportsEthernet(context)) {
             return null;
         }
-        if (DeviceConfigUtils.isTetheringFeatureNotChickenedOut(context, ETHERNET_SUPPORT_NCM)) {
-            return com.android.server.ethernet.EthernetService.create(context);
-        } else {
-            return com.android.server.ethernetlegacy.EthernetService.create(context);
-        }
+        return com.android.server.ethernet.EthernetService.create(context);
     }
 
     /**

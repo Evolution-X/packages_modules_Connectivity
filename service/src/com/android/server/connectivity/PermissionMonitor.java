@@ -21,35 +21,32 @@ import static android.Manifest.permission.ACCESS_NETWORK_STATE;
 import static android.Manifest.permission.CHANGE_NETWORK_STATE;
 import static android.Manifest.permission.CONNECTIVITY_USE_RESTRICTED_NETWORKS;
 import static android.Manifest.permission.FORCE_USE_LOOPBACK_INTERFACE;
-import static android.Manifest.permission.INTERNET;
-import static android.Manifest.permission.NEARBY_WIFI_DEVICES;
-import static android.Manifest.permission.NETWORK_STACK;
 import static android.Manifest.permission.INTERACT_ACROSS_PROFILES;
 import static android.Manifest.permission.INTERACT_ACROSS_USERS;
 import static android.Manifest.permission.INTERACT_ACROSS_USERS_FULL;
+import static android.Manifest.permission.INTERNET;
+import static android.Manifest.permission.NETWORK_STACK;
 import static android.Manifest.permission.UPDATE_DEVICE_STATS;
 import static android.Manifest.permission.USE_LOOPBACK_INTERFACE;
 import static android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED;
 import static android.content.pm.PackageManager.GET_PERMISSIONS;
 import static android.net.ConnectivitySettingsManager.UIDS_ALLOWED_ON_RESTRICTED_NETWORKS;
 import static android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK;
-import static android.net.connectivity.ConnectivityCompatChanges.RESTRICT_LOCAL_NETWORK;
 import static android.os.Process.INVALID_UID;
 import static android.os.Process.SYSTEM_UID;
+import static android.net.connectivity.ConnectivityCompatChanges.ENFORCE_LOOPBACK_RESTRICTIONS;
 import static android.permission.flags.Flags.accessLocalNetworkPermissionEnabled;
 
-import static com.android.modules.utils.build.SdkLevel.isAtLeastB;
 import static com.android.net.module.util.CollectionUtils.toIntArray;
 import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
+import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE;
+import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL;
+import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES;
 import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_NONE;
 import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_NO_INTERNET;
 import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_UPDATE_DEVICE_STATS;
 import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_USE_LOOPBACK_INTERFACE;
-import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE;
-import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL;
-import static com.android.net.module.util.bpf.UidPermissionChunk.PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES;
 import static com.android.server.ConnectivityStatsLog.CONNECTIVITY_PERMISSION_CHANGE_LISTENER_LATENCY_REPORTED;
-import static com.android.server.connectivity.ConnectivityFlags.USE_BROADCAST_RECEIVE_HELPER_FOR_PERMISSION_MONITOR;
 import static com.android.server.connectivity.NetworkPermissions.PERMISSION_NETWORK;
 import static com.android.server.connectivity.NetworkPermissions.PERMISSION_NONE;
 import static com.android.server.connectivity.NetworkPermissions.PERMISSION_SYSTEM;
@@ -61,11 +58,7 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
 import android.app.compat.CompatChanges;
-import android.content.AttributionSource;
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -84,19 +77,18 @@ import android.os.ServiceSpecificException;
 import android.os.SystemClock;
 import android.os.SystemConfigManager;
 import android.os.UserHandle;
-import android.os.UserManager;
 import android.permission.PermissionManager;
 import android.provider.Settings;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.Log;
+import android.util.IndentingPrintWriter;
 import android.util.SparseIntArray;
 
 import androidx.annotation.RequiresApi;
 
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.DeviceConfigUtils;
@@ -125,10 +117,8 @@ public class PermissionMonitor {
     private static final int VERSION_Q = Build.VERSION_CODES.Q;
 
     private final PackageManager mPackageManager;
-    private final UserManager mUserManager;
     private final SystemConfigManager mSystemConfigManager;
     private final PermissionManager mPermissionManager;
-    private final PermissionChangeListener mPermissionChangeListener;
     private final INetd mNetd;
     private final Dependencies mDeps;
     private final Context mContext;
@@ -176,21 +166,11 @@ public class PermissionMonitor {
     @GuardedBy("this")
     private final Map<UserHandle, PackageManager> mUsersPackageManager = new ArrayMap<>();
 
-    // Store appIds traffic permissions for each user.
-    // Keys are users, Values are SparseArrays where each entry maps an appId to the permissions
-    // that appId has within that user. The permissions are a bitmask of PERMISSION_INTERNET and
-    // PERMISSION_UPDATE_DEVICE_STATS, or 0 (PERMISSION_NONE) if the app has neither of those
-    // permissions. They can never be PERMISSION_UNINSTALLED.
-    // It is used only when permission_map_uid_migration flag is disabled
-    @GuardedBy("this")
-    private final Map<UserHandle, SparseIntArray> mUsersAppIdsTrafficPermissions = new ArrayMap<>();
-
     // Store uids traffic permissions for each user.
     // Keys are users, Values are SparseArrays where each entry maps an uid to the permissions
     // that uid has within that user. The permissions are a bitmask of PERMISSION_INTERNET and
     // PERMISSION_UPDATE_DEVICE_STATS, or 0 (PERMISSION_NONE) if the app has neither of those
     // permissions. They can never be PERMISSION_UNINSTALLED.
-    // It is used only when permission_map_uid_migration flag is enabled
     @GuardedBy("this")
     private final Map<UserHandle, SparseIntArray> mUsersUidsTrafficPermissions = new ArrayMap<>();
 
@@ -198,55 +178,6 @@ public class PermissionMonitor {
 
     private static final int MAX_PERMISSION_UPDATE_LOGS = 40;
     private final SharedLog mPermissionUpdateLogs = new SharedLog(MAX_PERMISSION_UPDATE_LOGS, TAG);
-    private final boolean mUseBroadcastReceiveHelper;
-    private final boolean mIsLoopbackPermissionEnabled;
-
-    private final BroadcastReceiver mIntentReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (mUseBroadcastReceiveHelper) {
-                throw new IllegalStateException(
-                        "This should only be called if UseBroadcastReceiveHelper is false");
-            }
-            final String action = intent.getAction();
-
-            if (Intent.ACTION_PACKAGE_ADDED.equals(action)) {
-                final int uid = intent.getIntExtra(Intent.EXTRA_UID, -1);
-                final Uri packageData = intent.getData();
-                final String packageName =
-                        packageData != null ? packageData.getSchemeSpecificPart() : null;
-                onPackageAdded(packageName, uid);
-            } else if (Intent.ACTION_PACKAGE_REMOVED.equals(action)) {
-                final int uid = intent.getIntExtra(Intent.EXTRA_UID, -1);
-                final Uri packageData = intent.getData();
-                final String packageName =
-                        packageData != null ? packageData.getSchemeSpecificPart() : null;
-                onPackageRemoved(packageName, uid);
-            } else if (Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE.equals(action)) {
-                final String[] pkgList =
-                        intent.getStringArrayExtra(Intent.EXTRA_CHANGED_PACKAGE_LIST);
-                onExternalApplicationsAvailable(pkgList);
-            } else if (Intent.ACTION_USER_ADDED.equals(action)) {
-                final UserHandle user = intent.getParcelableExtra(Intent.EXTRA_USER);
-                // User should be filled for below intents, check the existence.
-                if (user == null) {
-                    Log.wtf(TAG, action + " broadcast without EXTRA_USER");
-                    return;
-                }
-                onUserAdded(user);
-            } else if (Intent.ACTION_USER_REMOVED.equals(action)) {
-                final UserHandle user = intent.getParcelableExtra(Intent.EXTRA_USER);
-                // User should be filled for below intents, check the existence.
-                if (user == null) {
-                    Log.wtf(TAG, action + " broadcast without EXTRA_USER");
-                    return;
-                }
-                onUserRemoved(user);
-            } else {
-                Log.wtf(TAG, "received unexpected intent: " + action);
-            }
-        }
-    };
 
     // Use this list in PermissionManagerLocal#registerBpfMap().
     public static final List<String> PERMISSIONS = List.of(
@@ -278,7 +209,7 @@ public class PermissionMonitor {
     // It does not have a corresponding functional bit in the BPF map.
     public static final int PERMISSION_BPF_MAP_BIT_ACCESS_NETWORK_STATE = 1 << 9;
 
-    private int convertToChunkPermissionBits(int permissionBits) {
+    private int convertToChunkPermissionBits(int uid, int permissionBits) {
         int chunkPermissions = PERMISSION_BIT_NONE;
         if ((permissionBits & PERMISSION_BPF_MAP_BIT_ACCESS_LOCAL_NETWORK) != 0
                 || (permissionBits & PERMISSION_BPF_MAP_BIT_MAINLINE_NETWORK_STACK) != 0) {
@@ -290,25 +221,38 @@ public class PermissionMonitor {
         if ((permissionBits & PERMISSION_BPF_MAP_BIT_INTERNET) == 0) {
             chunkPermissions |= PERMISSION_BIT_NO_INTERNET;
         }
-        if (!mIsLoopbackPermissionEnabled) {
-            return chunkPermissions;
-        }
-
-        if ((permissionBits & PERMISSION_BPF_MAP_BIT_USE_LOOPBACK_INTERFACE) != 0) {
-            chunkPermissions |= PERMISSION_BIT_USE_LOOPBACK_INTERFACE;
-        }
         if ((permissionBits & PERMISSION_BPF_MAP_BIT_FORCE_USE_LOOPBACK_INTERFACE) != 0) {
             chunkPermissions |= PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE;
         }
         if ((permissionBits & PERMISSION_BPF_MAP_BIT_INTERACT_ACROSS_USERS_FULL) != 0) {
             chunkPermissions |= PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL;
         }
-        // INTERACT_ACROSS_PROFILES and INTERACT_ACROSS_USERS are passed down to the ebpf map as a
-        // single OR bit
+        // INTERACT_ACROSS_PROFILES and INTERACT_ACROSS_USERS are passed down to the
+        // ebpf map as a single OR bit
         if ((permissionBits & PERMISSION_BPF_MAP_BIT_INTERACT_ACROSS_PROFILES) != 0
                 || (permissionBits & PERMISSION_BPF_MAP_BIT_INTERACT_ACROSS_USERS) != 0) {
             chunkPermissions |= PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES;
         }
+
+        if (mBpfNetMaps.isLoopbackPermissionEnabled()) {
+            boolean hasUseLoopbackPermission = false;
+            // The USE_LOOPBACK_INTERFACE permission is target SDK gated with a compat change.
+            // If the compat change is disabled, send the loopback permission bit if the app
+            // has the INTERNET permission so it retains loopback access.
+            // If the compat change is enabled, only send the loopback permission bit to ebpf if
+            // the app has been granted the USE_LOOPBACK_INTERFACE permission.
+            if (mDeps.isChangeEnabled(ENFORCE_LOOPBACK_RESTRICTIONS, uid)) {
+                hasUseLoopbackPermission = (permissionBits
+                        & PERMISSION_BPF_MAP_BIT_USE_LOOPBACK_INTERFACE) != 0;
+            } else {
+                hasUseLoopbackPermission = (permissionBits & PERMISSION_BPF_MAP_BIT_INTERNET) != 0;
+            }
+
+            if (hasUseLoopbackPermission) {
+                chunkPermissions |= PERMISSION_BIT_USE_LOOPBACK_INTERFACE;
+            }
+        }
+
         return chunkPermissions;
     }
 
@@ -341,15 +285,6 @@ public class PermissionMonitor {
         }
 
         /**
-         * Check whether the UID is opted-in to the RESTRICT_LOCAL_NETWORK compat flag.
-         */
-        public boolean isOptedInToLocalNetworkRestrictions(int uid) {
-            // TODO(b/394567896): Update compat change checks for enforcement
-            return isAtLeastB()
-                    && CompatChanges.isChangeEnabled(RESTRICT_LOCAL_NETWORK, uid);
-        }
-
-        /**
          * @see DeviceConfigUtils#isTetheringFeatureNotChickenedOut
          */
         public boolean isFeatureNotChickenedOut(Context context, String name) {
@@ -363,22 +298,6 @@ public class PermissionMonitor {
         public void logPermissionChangeListenerLatency(int durationMicros) {
             ConnectivityStatsLog.write(CONNECTIVITY_PERMISSION_CHANGE_LISTENER_LATENCY_REPORTED,
                     durationMicros);
-        }
-
-        /**
-         * @see com.android.tethering.mainline.beta.Flags#lnpDeveloperOptIn()
-         */
-        public boolean isLnpDeveloperOptInEnabled() {
-            return com.android.tethering.mainline.beta.Flags.lnpDeveloperOptIn();
-        }
-
-        /**
-         * Wrapper to get the process stable flag and to allow injection for unit testing.
-         *
-         * @see android.permission.flags.Flags#useLoopbackInterfacePermissionEnabled()
-         */
-        public boolean isLoopbackPermissionEnabled() {
-            return android.permission.flags.Flags.useLoopbackInterfacePermissionEnabled();
         }
 
         /**
@@ -417,11 +336,13 @@ public class PermissionMonitor {
         public boolean isAccessLocalNetworkPermissionEnabled() {
             return accessLocalNetworkPermissionEnabled();
         }
-    }
 
-    private boolean shouldEnforceLocalNetRestrictions(int uid) {
-        return mDeps.isOptedInToLocalNetworkRestrictions(uid)
-            || mDeps.isAccessLocalNetworkPermissionEnabled();
+        /**
+         * @see CompatChanges#isChangeEnabled(long, int)
+         */
+        public boolean isChangeEnabled(long changeId, int uid) {
+            return CompatChanges.isChangeEnabled(changeId, uid);
+        }
     }
 
     private static class MultiSet<T> {
@@ -469,20 +390,11 @@ public class PermissionMonitor {
         mPackageManager = context.getPackageManager();
         mSystemConfigManager = context.getSystemService(SystemConfigManager.class);
         mPermissionManager = context.getSystemService(PermissionManager.class);
-        mPermissionChangeListener = new PermissionChangeListener();
         mNetd = netd;
         mDeps = deps;
         mContext = context;
         mBpfNetMaps = bpfNetMaps;
         mThread = thread;
-        mIsLoopbackPermissionEnabled = mDeps.isLoopbackPermissionEnabled();
-        if (isAtLeastB() && !mBpfNetMaps.isPermissionPropagationEnabled()) {
-            // Local net restrictions is supported as a developer opt-in starting in Android B.
-            // This listener should finish registration by the time the system has completed
-            // boot setup such that any changes to runtime permissions for local network
-            // restrictions can only occur after this registration has completed.
-            mPackageManager.addOnPermissionsChangeListener(mPermissionChangeListener);
-        }
 
         if (mBpfNetMaps.isPermissionPropagationEnabled()) {
             mDeps.registerBpfMap(
@@ -493,7 +405,7 @@ public class PermissionMonitor {
                             for (int i = 0; i < uidsPermissionBits.size(); i++){
                                 int uid = uidsPermissionBits.keyAt(i);
                                 int chunkPermissions = convertToChunkPermissionBits(
-                                        uidsPermissionBits.valueAt(i));
+                                        uid, uidsPermissionBits.valueAt(i));
                                 allUidsPermissionBits.put(uid, chunkPermissions);
                                 if (hasSdkSandbox(uid)) {
                                     allUidsPermissionBits.put(Process.toSdkSandboxUid(uid),
@@ -527,43 +439,6 @@ public class PermissionMonitor {
                     },
                     PERMISSIONS
             );
-        }
-        mUseBroadcastReceiveHelper = mDeps.isFeatureNotChickenedOut(
-                mContext, USE_BROADCAST_RECEIVE_HELPER_FOR_PERMISSION_MONITOR);
-        if (!mUseBroadcastReceiveHelper) {
-            mUserManager = context.getSystemService(UserManager.class);
-        } else {
-            mUserManager = null;
-        }
-    }
-
-    @VisibleForTesting
-    void setLocalNetworkPermissions(final int uid, @Nullable final String packageName) {
-        if (!shouldEnforceLocalNetRestrictions(uid)
-                || mBpfNetMaps.isPermissionPropagationEnabled()) {
-            return;
-        }
-
-        final AttributionSource attributionSource =
-                new AttributionSource.Builder(uid).setPackageName(packageName).build();
-        final String permission = mDeps.isAccessLocalNetworkPermissionEnabled()
-                ? ACCESS_LOCAL_NETWORK
-                : NEARBY_WIFI_DEVICES;
-        final int permissionState = mPermissionManager.checkPermissionForPreflight(
-                permission, attributionSource);
-        // Note this does not check PERMISSION_MAINLINE_NETWORK_STACK, because
-        // isPermissionPropagationEnabled is always enabled after B, so this code path is only for
-        // apps that opted in to the local network permission on B, and apps that have
-        // MAINLINE_NETWORK_STACK did not opt in.
-        if (permissionState == PermissionManager.PERMISSION_GRANTED) {
-            mBpfNetMaps.removeUidFromLocalNetBlockMap(attributionSource.getUid());
-        } else {
-            mBpfNetMaps.addUidToLocalNetBlockMap(attributionSource.getUid());
-        }
-        if (hasSdkSandbox(uid)){
-            // SDKs in the SDK RT cannot hold runtime permissions
-            final int sdkSandboxUid = Process.toSdkSandboxUid(uid);
-            mBpfNetMaps.addUidToLocalNetBlockMap(sdkSandboxUid);
         }
     }
 
@@ -623,29 +498,24 @@ public class PermissionMonitor {
                     uidsPerm.put(sdkSandboxUid, permission);
                 }
             }
-            setLocalNetworkPermissions(uid, app.packageName);
         }
         return uidsPerm;
     }
 
-    private static SparseIntArray makeAppsTrafficPerm(final List<PackageInfo> apps,
-            boolean isUidMigrationEnabled) {
+    private static SparseIntArray makeAppsTrafficPerm(final List<PackageInfo> apps) {
         final SparseIntArray trafficPerm = new SparseIntArray();
         for (PackageInfo app : apps) {
-            final int id = app.applicationInfo != null
-                    ? (isUidMigrationEnabled ? app.applicationInfo.uid
-                            : UserHandle.getAppId(app.applicationInfo.uid))
-                    : INVALID_UID;
-            if (id < 0) {
+            final int uid = app.applicationInfo != null ? app.applicationInfo.uid : INVALID_UID;
+            if (uid < 0) {
                 continue;
             }
             final int otherNetdPerms = getNetdPermissionMask(app.requestedPermissions,
                     app.requestedPermissionsFlags);
-            final int permission = trafficPerm.get(id) | otherNetdPerms;
-            trafficPerm.put(id, permission);
+            final int permission = trafficPerm.get(uid) | otherNetdPerms;
+            trafficPerm.put(uid, permission);
             // TODO(454320180): add sdkSandboxUids before calling BpfNetMaps
-            if (hasSdkSandbox(id)) {
-                trafficPerm.put(Process.toSdkSandboxUid(id), permission);
+            if (hasSdkSandbox(uid)) {
+                trafficPerm.put(Process.toSdkSandboxUid(uid), permission);
             }
         }
         return trafficPerm;
@@ -662,46 +532,39 @@ public class PermissionMonitor {
      * Calculates permissions for all users.
      *
      * @param usersTrafficPermissions the map which stores traffic permissions for each user
-     * @param isUidMigrationEnabled whether uid migration is enabled
      *
      * @return The traffic permissions for all users.
      */
     private synchronized SparseIntArray makeTrafficPermForAllUsers(
-        Map<UserHandle, SparseIntArray> usersTrafficPermissions, boolean isUidMigrationEnabled
+        Map<UserHandle, SparseIntArray> usersTrafficPermissions
     ) {
         final SparseIntArray trafficPerm = new SparseIntArray();
         // Check trafficPerm permissions from each user.
         for (UserHandle user : usersTrafficPermissions.keySet()) {
             final SparseIntArray userTrafficPerm = usersTrafficPermissions.get(user);
             for (int i = 0; i < userTrafficPerm.size(); i++) {
-                final int id = userTrafficPerm.keyAt(i);
+                final int uid = userTrafficPerm.keyAt(i);
                 final int permission = userTrafficPerm.valueAt(i);
-                if (isUidMigrationEnabled) {
-                    trafficPerm.put(id, permission);
-                } else {
-                    trafficPerm.put(id, trafficPerm.get(id) | permission);
-                }
+                trafficPerm.put(uid, permission);
             }
         }
         return trafficPerm;
     }
 
-    private SparseIntArray getSystemTrafficPerm(boolean isUidMigrationEnabled) {
+    private SparseIntArray getSystemTrafficPerm() {
         final SparseIntArray trafficPerm = new SparseIntArray();
         for (final int uid : mSystemConfigManager.getSystemPermissionUids(INTERNET)) {
-            final int id = isUidMigrationEnabled ? uid : UserHandle.getAppId(uid);
-            final int permission = trafficPerm.get(id) | TRAFFIC_PERMISSION_INTERNET;
-            trafficPerm.put(id, permission);
-            if (hasSdkSandbox(id)) {
-                trafficPerm.put(Process.toSdkSandboxUid(id), permission);
+            final int permission = trafficPerm.get(uid) | TRAFFIC_PERMISSION_INTERNET;
+            trafficPerm.put(uid, permission);
+            if (hasSdkSandbox(uid)) {
+                trafficPerm.put(Process.toSdkSandboxUid(uid), permission);
             }
         }
         for (final int uid : mSystemConfigManager.getSystemPermissionUids(UPDATE_DEVICE_STATS)) {
-            final int id = isUidMigrationEnabled ? uid : UserHandle.getAppId(uid);
-            final int permission = trafficPerm.get(id) | TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS;
-            trafficPerm.put(id, permission);
-            if (hasSdkSandbox(id)) {
-                trafficPerm.put(Process.toSdkSandboxUid(id), permission);
+            final int permission = trafficPerm.get(uid) | TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS;
+            trafficPerm.put(uid, permission);
+            if (hasSdkSandbox(uid)) {
+                trafficPerm.put(Process.toSdkSandboxUid(uid), permission);
             }
         }
         return trafficPerm;
@@ -719,32 +582,6 @@ public class PermissionMonitor {
 
         final Handler handler = new Handler(mThread.getLooper());
         final Context userAllContext = mContext.createContextAsUser(UserHandle.ALL, 0 /* flags */);
-
-        if (!mUseBroadcastReceiveHelper) {
-            final IntentFilter intentFilter = new IntentFilter();
-            intentFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
-            intentFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
-            intentFilter.addDataScheme("package");
-            userAllContext.registerReceiver(
-                    mIntentReceiver, intentFilter, NETWORK_STACK, handler);
-
-            // Listen to EXTERNAL_APPLICATIONS_AVAILABLE is that an app becoming
-            // available means it may need to gain a permission. But an app that
-            // becomes unavailable can neither gain nor lose permissions on that
-            // account, it just can no longer run. Thus, doesn't need to listen to
-            // EXTERNAL_APPLICATIONS_UNAVAILABLE.
-            final IntentFilter externalIntentFilter =
-                    new IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE);
-            userAllContext.registerReceiver(
-                    mIntentReceiver, externalIntentFilter, NETWORK_STACK, handler);
-
-            // Listen for user add/remove.
-            final IntentFilter userIntentFilter = new IntentFilter();
-            userIntentFilter.addAction(Intent.ACTION_USER_ADDED);
-            userIntentFilter.addAction(Intent.ACTION_USER_REMOVED);
-            userAllContext.registerReceiver(
-                    mIntentReceiver, userIntentFilter, NETWORK_STACK, handler);
-        }
 
         // The UIDS_ALLOWED_ON_RESTRICTED_NETWORKS setting is ignored on automotive devices to
         // ensure only privileged apps can access restricted networks.
@@ -769,34 +606,12 @@ public class PermissionMonitor {
 
         // Read system traffic permissions when a user removed and put them to USER_ALL because they
         // are not specific to any particular user.
-        if (mBpfNetMaps.isUidMigrationEnabled()) {
-            if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
-                mUsersUidsTrafficPermissions.put(UserHandle.ALL,
-                        getSystemTrafficPerm(true /* isUidMigrationEnabled */));
-            }
-        } else {
-            mUsersAppIdsTrafficPermissions.put(UserHandle.ALL,
-                    getSystemTrafficPerm(false /* isUidMigrationEnabled */));
-        }
-
-        if (!mUseBroadcastReceiveHelper) {
-            final List<UserHandle> users = mUserManager.getUserHandles(true /* excludeDying */);
-            // Update netd permissions for all users.
-            for (UserHandle user : users) {
-                onUserAdded(user);
-            }
+        if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
+            mUsersUidsTrafficPermissions.put(UserHandle.ALL,
+                    getSystemTrafficPerm());
         }
 
         log("UidToNetworkPerm: " + mUidToNetworkPerm.size());
-    }
-
-    /**
-     * Indicates whether the BroadcastReceiveHelper should be used by PermissionMonitor.
-     *
-     * This flag value is initialized in the constructor, ensuring consistency across sub-modules.
-     */
-    public boolean useBroadcastReceiveHelper() {
-        return mUseBroadcastReceiveHelper;
     }
 
     private boolean isAutomotiveDevice() {
@@ -908,17 +723,6 @@ public class PermissionMonitor {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private synchronized void onUserAdded(@NonNull UserHandle user) {
-        if (mUseBroadcastReceiveHelper) {
-            throw new IllegalStateException(
-                    "This should only be called if UseBroadcastReceiveHelper is false");
-        }
-        final List<PackageInfo> apps =  mPackageManager.getInstalledPackagesAsUser(
-                GET_PERMISSIONS, user.getIdentifier());
-        onUserAddedWithInstalledPackageList(user, apps);
-    }
-
     /**
      * Called when a user is added. See {link #ACTION_USER_ADDED}.
      *
@@ -937,38 +741,22 @@ public class PermissionMonitor {
         final SparseIntArray uids = makeUidsNetworkPerm(apps);
         updateUidsNetworkPermission(uids);
 
-        if (mBpfNetMaps.isUidMigrationEnabled()) {
-            if (mBpfNetMaps.isPermissionPropagationEnabled()) {
-                // Log user added
-                mPermissionUpdateLogs.log("New user(" + user.getIdentifier()
-                        + ") added: nPerm uids=" + uids);
-            } else {
-                // Add new user uids permissions.
-                final SparseIntArray addedUserUids = makeAppsTrafficPerm(apps,
-                        true /* isUidMigrationEnabled */);
-                mUsersUidsTrafficPermissions.put(user, addedUserUids);
-                // Generate uids from all users and send result to netd.
-                final SparseIntArray permUids = makeTrafficPermForAllUsers(
-                    mUsersUidsTrafficPermissions, true /* isUidMigrationEnabled */);
-                sendUidsTrafficPermission(permUids);
-
-                // Log user added
-                mPermissionUpdateLogs.log("New user(" + user.getIdentifier()
-                        + ") added: networkPerm uids=" + uids + ", trafficPerm uids=" + permUids);
-            }
+        if (mBpfNetMaps.isPermissionPropagationEnabled()) {
+            // Log user added
+            mPermissionUpdateLogs.log("New user(" + user.getIdentifier()
+                    + ") added: nPerm uids=" + uids);
         } else {
-            // Add new user appIds permissions.
-            final SparseIntArray addedUserAppIds = makeAppsTrafficPerm(apps,
-                    false /* isUidMigrationEnabled */);
-            mUsersAppIdsTrafficPermissions.put(user, addedUserAppIds);
-            // Generate appIds from all users and send result to netd.
-            final SparseIntArray appIds = makeTrafficPermForAllUsers(
-                mUsersAppIdsTrafficPermissions, false /* isUidMigrationEnabled */);
-            sendAppIdsTrafficPermission(appIds);
+            // Add new user uids permissions.
+            final SparseIntArray addedUserUids = makeAppsTrafficPerm(apps);
+            mUsersUidsTrafficPermissions.put(user, addedUserUids);
+            // Generate uids from all users and send result to netd.
+            final SparseIntArray permUids = makeTrafficPermForAllUsers(
+                mUsersUidsTrafficPermissions);
+            sendUidsTrafficPermission(permUids);
 
             // Log user added
-            mPermissionUpdateLogs.log("New user(" + user.getIdentifier() + ") added: nPerm uids="
-                    + uids + ", tPerm appIds=" + addedUserAppIds);
+            mPermissionUpdateLogs.log("New user(" + user.getIdentifier()
+                    + ") added: networkPerm uids=" + uids + ", trafficPerm uids=" + permUids);
         }
 
     }
@@ -989,72 +777,38 @@ public class PermissionMonitor {
             final int uid = allUids.keyAt(i);
             if (user.equals(UserHandle.getUserHandleForUid(uid))) {
                 mUidToNetworkPerm.delete(uid);
-                if (shouldEnforceLocalNetRestrictions(uid)
-                        && !mBpfNetMaps.isPermissionPropagationEnabled()) {
-                    mBpfNetMaps.removeUidFromLocalNetBlockMap(uid);
-                    if (hasSdkSandbox(uid)) mBpfNetMaps.removeUidFromLocalNetBlockMap(
-                            Process.toSdkSandboxUid(uid));
-                }
                 removedUids.put(uid, allUids.valueAt(i));
             }
         }
         sendUidsNetworkPermission(removedUids, false /* add */);
 
-        if (mBpfNetMaps.isUidMigrationEnabled()) {
-            if (mBpfNetMaps.isPermissionPropagationEnabled()) {
-                // Log user removed
-                mPermissionUpdateLogs.log("User(" + user.getIdentifier() + ") removed: nPerm uids="
-                        + removedUids);
-            } else {
-                // Remove traffic permission that belongs to the user
-                final SparseIntArray removedTrafficPerm = mUsersUidsTrafficPermissions.remove(user);
-                // Generate uids from the remaining users.
-                final SparseIntArray trafficPermForAllUsers = makeTrafficPermForAllUsers(
-                    mUsersUidsTrafficPermissions, true /* isUidMigrationEnabled */);
-
-                if (removedTrafficPerm == null) {
-                    Log.wtf(TAG, "onUserRemoved: Receive unknown user=" + user);
-                    return;
-                }
-
-                // Clear permission on those ids belong to this user only, set the permission to
-                // PERMISSION_UNINSTALLED.
-                for (int i = 0; i < removedTrafficPerm.size(); i++) {
-                    final int uid = removedTrafficPerm.keyAt(i);
-                    trafficPermForAllUsers.put(uid, TRAFFIC_PERMISSION_UNINSTALLED);
-                }
-                sendUidsTrafficPermission(trafficPermForAllUsers);
-
-                // Log user removed
-                mPermissionUpdateLogs.log("User(" + user.getIdentifier() + ") removed: nPerm uids="
-                    + removedUids + ", tPerm uids=" + removedTrafficPerm);
-            }
+        if (mBpfNetMaps.isPermissionPropagationEnabled()) {
+            // Log user removed
+            mPermissionUpdateLogs.log("User(" + user.getIdentifier() + ") removed: nPerm uids="
+                    + removedUids);
         } else {
-            // Remove appIds traffic permission that belongs to the user
-            final SparseIntArray removedUserAppIds = mUsersAppIdsTrafficPermissions.remove(user);
-            // Generate appIds from the remaining users.
-            final SparseIntArray appIds = makeTrafficPermForAllUsers(
-                mUsersAppIdsTrafficPermissions, false /* isUidMigrationEnabled */);
+            // Remove traffic permission that belongs to the user
+            final SparseIntArray removedTrafficPerm = mUsersUidsTrafficPermissions.remove(user);
+            // Generate uids from the remaining users.
+            final SparseIntArray trafficPermForAllUsers = makeTrafficPermForAllUsers(
+                mUsersUidsTrafficPermissions);
 
-            if (removedUserAppIds == null) {
+            if (removedTrafficPerm == null) {
                 Log.wtf(TAG, "onUserRemoved: Receive unknown user=" + user);
                 return;
             }
 
-            // Clear permission on those appIds belong to this user only, set the permission to
+            // Clear permission on those ids belong to this user only, set the permission to
             // PERMISSION_UNINSTALLED.
-            for (int i = 0; i < removedUserAppIds.size(); i++) {
-                final int appId = removedUserAppIds.keyAt(i);
-                // Need to clear permission if the removed appId is not found in the array.
-                if (appIds.indexOfKey(appId) < 0) {
-                    appIds.put(appId, TRAFFIC_PERMISSION_UNINSTALLED);
-                }
+            for (int i = 0; i < removedTrafficPerm.size(); i++) {
+                final int uid = removedTrafficPerm.keyAt(i);
+                trafficPermForAllUsers.put(uid, TRAFFIC_PERMISSION_UNINSTALLED);
             }
-            sendAppIdsTrafficPermission(appIds);
+            sendUidsTrafficPermission(trafficPermForAllUsers);
 
             // Log user removed
             mPermissionUpdateLogs.log("User(" + user.getIdentifier() + ") removed: nPerm uids="
-                    + removedUids + ", tPerm appIds=" + removedUserAppIds);
+                + removedUids + ", tPerm uids=" + removedTrafficPerm);
         }
     }
 
@@ -1174,25 +928,6 @@ public class PermissionMonitor {
         }
     }
 
-    private synchronized void updateAppIdTrafficPermission(int uid) {
-        final int uidTrafficPerm = getTrafficPermissionForUid(uid);
-        final SparseIntArray userTrafficPerms =
-                mUsersAppIdsTrafficPermissions.get(UserHandle.getUserHandleForUid(uid));
-        if (userTrafficPerms == null) {
-            Log.wtf(TAG, "Can't get user traffic permission from uid=" + uid);
-            return;
-        }
-        // Do not put PERMISSION_UNINSTALLED into the array. If no package left on the uid
-        // (PERMISSION_UNINSTALLED), remove the appId from the array. Otherwise, update the latest
-        // permission to the appId.
-        final int appId = UserHandle.getAppId(uid);
-        if (uidTrafficPerm == TRAFFIC_PERMISSION_UNINSTALLED) {
-            userTrafficPerms.delete(appId);
-        } else {
-            userTrafficPerms.put(appId, uidTrafficPerm);
-        }
-    }
-
     private synchronized int getUidPackagePermissions(int uid) {
         final SparseIntArray userTrafficPerms = mUsersUidsTrafficPermissions.get(
             UserHandle.getUserHandleForUid(uid));
@@ -1200,20 +935,6 @@ public class PermissionMonitor {
             return userTrafficPerms.valueAt(userTrafficPerms.indexOfKey(uid));
         }
         return TRAFFIC_PERMISSION_UNINSTALLED;
-    }
-
-    private synchronized int getAppIdTrafficPermission(int appId) {
-        int permission = PERMISSION_NONE;
-        boolean installed = false;
-        for (UserHandle user : mUsersAppIdsTrafficPermissions.keySet()) {
-            final SparseIntArray userApps = mUsersAppIdsTrafficPermissions.get(user);
-            final int appIdx = userApps.indexOfKey(appId);
-            if (appIdx >= 0) {
-                permission |= userApps.valueAt(appIdx);
-                installed = true;
-            }
-        }
-        return installed ? permission : TRAFFIC_PERMISSION_UNINSTALLED;
     }
 
     /**
@@ -1225,22 +946,10 @@ public class PermissionMonitor {
     public synchronized void onPackageAdded(@NonNull final String packageName, final int uid) {
         ensureRunningOnHandlerThread();
         final int appId = UserHandle.getAppId(uid);
-        final int trafficPermission;
-        if (mBpfNetMaps.isUidMigrationEnabled()) {
-            if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
-                updateUidTrafficPermission(uid);
-                trafficPermission = getUidPackagePermissions(uid);
-                sendPackagePermissionsForUid(uid, trafficPermission);
-
-                mPermissionUpdateLogs.log("Package add: uid=" + uid
-                        + ", tPerm=" + permissionToString(trafficPermission));
-                }
-        } else {
-            // Update uid permission.
-            updateAppIdTrafficPermission(uid);
-            // Get the appId permission from all users then send the latest permission to netd.
-            trafficPermission = getAppIdTrafficPermission(appId);
-            sendPackagePermissionsForAppId(appId, trafficPermission);
+        if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
+            updateUidTrafficPermission(uid);
+            final int trafficPermission = getUidPackagePermissions(uid);
+            sendPackagePermissionsForUid(uid, trafficPermission);
 
             mPermissionUpdateLogs.log("Package add: uid=" + uid
                     + ", tPerm=" + permissionToString(trafficPermission));
@@ -1261,7 +970,6 @@ public class PermissionMonitor {
             }
             sendUidsNetworkPermission(apps, true /* add */);
         }
-        setLocalNetworkPermissions(uid, packageName);
 
         // If the newly-installed package falls within some VPN's uid range, update Netd with it.
         // This needs to happen after the mUidToNetworkPerm update above, since
@@ -1302,31 +1010,13 @@ public class PermissionMonitor {
     public synchronized void onPackageRemoved(@NonNull final String packageName, final int uid) {
         ensureRunningOnHandlerThread();
         final int appId = UserHandle.getAppId(uid);
-        final int trafficPermission;
-        if (mBpfNetMaps.isUidMigrationEnabled()) {
-            if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
-                updateUidTrafficPermission(uid);
-                trafficPermission = getUidPackagePermissions(uid);
-                sendPackagePermissionsForUid(uid, trafficPermission);
-
-                mPermissionUpdateLogs.log("Package remove: uid=" + uid
-                        + ", tPerm=" + permissionToString(trafficPermission));
-            }
-        } else {
-            // Update uid permission.
-            updateAppIdTrafficPermission(uid);
-            // Get the appId permission from all users then send the latest permission to netd.
-            trafficPermission = getAppIdTrafficPermission(appId);
-            sendPackagePermissionsForAppId(appId, trafficPermission);
+        if (!mBpfNetMaps.isPermissionPropagationEnabled()) {
+            updateUidTrafficPermission(uid);
+            final int trafficPermission = getUidPackagePermissions(uid);
+            sendPackagePermissionsForUid(uid, trafficPermission);
 
             mPermissionUpdateLogs.log("Package remove: uid=" + uid
                     + ", tPerm=" + permissionToString(trafficPermission));
-        }
-
-        if (isAtLeastB() && !mBpfNetMaps.isPermissionPropagationEnabled()) {
-            mBpfNetMaps.removeUidFromLocalNetBlockMap(uid);
-            if (hasSdkSandbox(uid)) mBpfNetMaps.removeUidFromLocalNetBlockMap(
-                    Process.toSdkSandboxUid(uid));
         }
 
         // If the newly-removed package falls within some VPN's uid range, update Netd with it.
@@ -1675,23 +1365,6 @@ public class PermissionMonitor {
     }
 
     /**
-     * Send the updated permission information to netd. Called upon package install/uninstall.
-     *
-     * @param appId the appId of the package installed
-     * @param permissions the permissions the app requested and netd cares about.
-     */
-    @VisibleForTesting
-    void sendPackagePermissionsForAppId(int appId, int permissions) {
-        SparseIntArray netdPermissionsAppIds = new SparseIntArray();
-        netdPermissionsAppIds.put(appId, permissions);
-        if (hasSdkSandbox(appId)) {
-            int sdkSandboxAppId = Process.toSdkSandboxUid(appId);
-            netdPermissionsAppIds.put(sdkSandboxAppId, permissions);
-        }
-        sendAppIdsTrafficPermission(netdPermissionsAppIds);
-    }
-
-    /**
      * Grant or revoke the INTERNET and/or UPDATE_DEVICE_STATS permission of the uids in
      * array.
      *
@@ -1705,71 +1378,6 @@ public class PermissionMonitor {
             mBpfNetMaps.setPermListForUids(allUserTrafficPermissions);
         } catch (RemoteException | ServiceSpecificException e) {
             Log.e(TAG, "Send uid traffic permission failed." + e);
-        }
-    }
-
-    /**
-     * Grant or revoke the INTERNET and/or UPDATE_DEVICE_STATS permission of the appIds in array.
-     *
-     * @param netdPermissionsAppIds integer pairs of appIds and the permission granted to it. If the
-     * permission is 0, revoke all permissions of that appId.
-     */
-    @VisibleForTesting
-    void sendAppIdsTrafficPermission(SparseIntArray netdPermissionsAppIds) {
-        ensureRunningOnHandlerThread();
-        final ArrayList<Integer> allPermissionAppIds = new ArrayList<>();
-        final ArrayList<Integer> internetPermissionAppIds = new ArrayList<>();
-        final ArrayList<Integer> updateStatsPermissionAppIds = new ArrayList<>();
-        final ArrayList<Integer> noPermissionAppIds = new ArrayList<>();
-        final ArrayList<Integer> uninstalledAppIds = new ArrayList<>();
-        for (int i = 0; i < netdPermissionsAppIds.size(); i++) {
-            int permissions = netdPermissionsAppIds.valueAt(i);
-            switch(permissions) {
-                case (TRAFFIC_PERMISSION_INTERNET | TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS):
-                    allPermissionAppIds.add(netdPermissionsAppIds.keyAt(i));
-                    break;
-                case TRAFFIC_PERMISSION_INTERNET:
-                    internetPermissionAppIds.add(netdPermissionsAppIds.keyAt(i));
-                    break;
-                case TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS:
-                    updateStatsPermissionAppIds.add(netdPermissionsAppIds.keyAt(i));
-                    break;
-                case PERMISSION_NONE:
-                    noPermissionAppIds.add(netdPermissionsAppIds.keyAt(i));
-                    break;
-                case TRAFFIC_PERMISSION_UNINSTALLED:
-                    uninstalledAppIds.add(netdPermissionsAppIds.keyAt(i));
-                    break;
-                default:
-                    Log.e(TAG, "unknown permission type: " + permissions + "for uid: "
-                            + netdPermissionsAppIds.keyAt(i));
-            }
-        }
-        try {
-            // TODO: add a lock inside netd to protect IPC trafficSetNetPermForUids()
-            if (allPermissionAppIds.size() != 0) {
-                mBpfNetMaps.setNetPermForUids(
-                        TRAFFIC_PERMISSION_INTERNET | TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS,
-                        toIntArray(allPermissionAppIds));
-            }
-            if (internetPermissionAppIds.size() != 0) {
-                mBpfNetMaps.setNetPermForUids(TRAFFIC_PERMISSION_INTERNET,
-                        toIntArray(internetPermissionAppIds));
-            }
-            if (updateStatsPermissionAppIds.size() != 0) {
-                mBpfNetMaps.setNetPermForUids(TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS,
-                        toIntArray(updateStatsPermissionAppIds));
-            }
-            if (noPermissionAppIds.size() != 0) {
-                mBpfNetMaps.setNetPermForUids(PERMISSION_NONE,
-                        toIntArray(noPermissionAppIds));
-            }
-            if (uninstalledAppIds.size() != 0) {
-                mBpfNetMaps.setNetPermForUids(TRAFFIC_PERMISSION_UNINSTALLED,
-                        toIntArray(uninstalledAppIds));
-            }
-        } catch (RemoteException | ServiceSpecificException e) {
-            Log.e(TAG, "Pass appId list of special permission failed." + e);
         }
     }
 
@@ -1877,30 +1485,5 @@ public class PermissionMonitor {
 
     private static void loge(String s, Throwable e) {
         Log.e(TAG, s, e);
-    }
-
-    private class PermissionChangeListener implements PackageManager.OnPermissionsChangedListener {
-        @Override
-        public void onPermissionsChanged(int uid) {
-            long startTimeNanos = SystemClock.elapsedRealtimeNanos();
-            try {
-                setLocalNetworkPermissions(uid, null);
-            } finally {
-                long durationNanos = SystemClock.elapsedRealtimeNanos() - startTimeNanos;
-                int durationMicros = (int) TimeUnit.NANOSECONDS.toMicros(durationNanos);
-                if (DBG) {
-                    Log.d(TAG,
-                            "setLocalNetworkPermissions in onPermissionsChanged took "
-                                    + durationMicros + " microseconds.");
-                }
-                //The ConnectivityStatsLog#write method is only available on Android T
-                //and higher. The surrounding logic in logPermissionChangeListenerLatency
-                //ensures this code path is only executed on compatible platform versions, this
-                //explicit SDK version check is necessary to suppress the NewApi lint warning.
-                if (mDeps.isLnpDeveloperOptInEnabled() && isAtLeastB()) {
-                    mDeps.logPermissionChangeListenerLatency(durationMicros);
-                }
-            }
-        }
     }
 }

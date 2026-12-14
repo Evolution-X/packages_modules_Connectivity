@@ -32,7 +32,7 @@ import android.net.MacAddress;
 import androidx.test.filters.SmallTest;
 import androidx.test.runner.AndroidJUnit4;
 
-import com.android.net.module.util.Struct.Bool;
+import com.android.net.module.util.Bool;
 import com.android.net.module.util.Struct.Field;
 import com.android.net.module.util.Struct.Type;
 
@@ -129,7 +129,7 @@ public class StructTest {
         assertEquals(0, msg.mIcmpCode);
 
         assertEquals(16, Struct.getSize(HeaderMsgWithConstructor.class));
-        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.toByteArray());
     }
 
     @Test
@@ -189,7 +189,7 @@ public class StructTest {
         assertEquals(0, msg.mIcmpCode);
 
         assertEquals(16, Struct.getSize(HeaderMsgWithoutConstructor.class));
-        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.toByteArray());
     }
 
     public static class HeaderMessage {
@@ -259,7 +259,7 @@ public class StructTest {
         assertEquals(9151314442816847871L, msg.mUBE63);
 
         assertEquals(22, Struct.getSize(NetworkOrderMessage.class));
-        assertArrayEquals(toByteBuffer(NETWORK_ORDER_MSG).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(NETWORK_ORDER_MSG).array(), msg.toByteArray());
     }
 
     public static class UnsignedDataMessage extends Struct {
@@ -299,7 +299,7 @@ public class StructTest {
         assertEquals(-1L, msg.mLU64);
 
         assertEquals(31, Struct.getSize(UnsignedDataMessage.class));
-        assertArrayEquals(toByteBuffer(UNSIGNED_DATA).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(UNSIGNED_DATA).array(), msg.toByteArray());
     }
 
     public static class U64DataMessage extends Struct {
@@ -338,7 +338,7 @@ public class StructTest {
         assertEquals(new BigInteger("0"), msg.mZero);
 
         assertEquals(24, Struct.getSize(SmallValueBigInteger.class));
-        assertArrayEquals(toByteBuffer(SMALL_VALUE_BIGINTEGER).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(SMALL_VALUE_BIGINTEGER).array(), msg.toByteArray());
     }
 
     public static class SignedDataMessage extends LegacyStruct {
@@ -369,7 +369,7 @@ public class StructTest {
         assertEquals(9223372036854775807L, msg.mS64);
 
         assertEquals(15, Struct.getSize(SignedDataMessage.class));
-        assertArrayEquals(toByteBuffer(SIGNED_DATA).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(SIGNED_DATA).array(), msg.toByteArray());
     }
 
     @Test
@@ -382,7 +382,7 @@ public class StructTest {
         assertEquals(-9223372036854775807L, msg.mS64);
 
         assertEquals(15, Struct.getSize(SignedDataMessage.class));
-        assertArrayEquals(toByteBuffer(SIGNED_NEGATIVE_DATA).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(SIGNED_NEGATIVE_DATA).array(), msg.toByteArray());
     }
 
     public static class HeaderMessageWithDuplicateOrder extends Struct {
@@ -488,7 +488,7 @@ public class StructTest {
         assertTrue(prefix.equals(new IpPrefix("2001:db8:3:4:5:6::/96")));
 
         assertEquals(14, Struct.getSize(PrefixMessage.class));
-        assertArrayEquals(toByteBuffer(OPT_PREF64).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(OPT_PREF64).array(), msg.toByteArray());
     }
 
     public static class PrefixMessageWithZeroLengthArray extends Struct {
@@ -508,6 +508,40 @@ public class StructTest {
         final ByteBuffer buf = toByteBuffer(OPT_PREF64);
         assertThrows(IllegalArgumentException.class,
                 () -> Struct.parse(PrefixMessageWithZeroLengthArray.class, buf));
+    }
+
+    public static class StructWithStaticField extends Struct {
+        @Field(order = 0, type = Type.S32)
+        int intField;
+
+        @Field(order = 1, type = Type.S32)
+        static int staticIntField;
+    }
+
+    @Test
+    public void testInvalidClass_StaticField() {
+        final byte[] data = new byte[8];
+        assertThrows(IllegalArgumentException.class,
+                () -> Struct.parse(StructWithStaticField.class, data));
+
+        assertThrows(IllegalArgumentException.class, StructWithStaticField::new);
+    }
+
+    public static class StructWithUnannotatedField extends Struct {
+        @Field(order = 0, type = Type.S32)
+        int intField;
+
+        int unnanotatedIntField;
+    }
+
+    @Test
+    public void testInvalidClass_UnannotatedField() {
+        // TODO: throw a better exception than NPE.
+        final byte[] data = new byte[8];
+        assertThrows(IllegalArgumentException.class,
+                () -> Struct.parse(StructWithUnannotatedField.class, data));
+
+        assertThrows(IllegalArgumentException.class, StructWithUnannotatedField::new);
     }
 
     @Test
@@ -579,7 +613,7 @@ public class StructTest {
         assertEquals(0, msg.mIcmpCode);
 
         assertEquals(16, Struct.getSize(HeaderMsgWithStaticConstant.class));
-        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(HDR_EMPTY).array(), msg.toByteArray());
     }
 
     public static class MismatchedConstructor extends Struct {
@@ -619,7 +653,7 @@ public class StructTest {
         assertEquals(30806 /* 0x7856 */, msg.mInt2);
 
         assertEquals(4, Struct.getSize(ClassWithTwoConstructors.class));
-        assertArrayEquals(toByteBuffer("1234" + "5678").array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer("1234" + "5678").array(), msg.toByteArray());
     }
 
     @Test
@@ -720,7 +754,7 @@ public class StructTest {
 
         assertEquals(12, Struct.getSize(MacAddressMessage.class));
         assertArrayEquals(toByteBuffer("001122334455" + "ffffffffffff").array(),
-                msg.writeToBytes());
+                msg.toByteArray());
     }
 
     public static class BadMacAddressType extends Struct {
@@ -754,7 +788,7 @@ public class StructTest {
         final String beHexString = "fb" + "002a" + "ff000004" + "ff000004ff000005";
         final String hexString = ByteOrder.nativeOrder().equals(ByteOrder.LITTLE_ENDIAN)
                 ? leHexString : beHexString;
-        assertArrayEquals(toByteBuffer(hexString).array(), msg.writeToBytes());
+        assertArrayEquals(toByteBuffer(hexString).array(), msg.toByteArray());
     }
 
     public static class IpAddressMessage extends Struct {
@@ -777,7 +811,7 @@ public class StructTest {
 
         assertEquals(20, Struct.getSize(IpAddressMessage.class));
         assertArrayEquals(toByteBuffer("c0a86401" + "20010db8000300040005000600070008").array(),
-                msg.writeToBytes());
+                msg.toByteArray());
     }
 
     @Test
@@ -814,7 +848,7 @@ public class StructTest {
                 "00000000000000000000ffffc0a86401", InetAddressMessage.class, ByteOrder.BIG_ENDIAN);
         assertEquals(TEST_IPV4_ADDRESS, msg.ipAddress);
         assertArrayEquals(toByteBuffer("00000000000000000000ffffc0a86401").array(),
-                msg.writeToBytes());
+                msg.toByteArray());
     }
     @Test
     public void testV6AddressInIpAddress() {
@@ -822,28 +856,30 @@ public class StructTest {
                 "20010db8000300040005000600070008", InetAddressMessage.class, ByteOrder.BIG_ENDIAN);
         assertEquals(TEST_IPV6_ADDRESS, msg.ipAddress);
         assertArrayEquals(toByteBuffer("20010db8000300040005000600070008").array(),
-                msg.writeToBytes());
+                msg.toByteArray());
     }
 
     public static class FullTypeMessage extends LegacyStruct {
-        @Field(order = 0, type = Type.U8) public final short u8;
-        @Field(order = 1, type = Type.U16) public final int u16;
-        @Field(order = 2, type = Type.U32) public final long u32;
-        @Field(order = 3, type = Type.U63) public final long u63;
-        @Field(order = 4, type = Type.U64) public final BigInteger u64;
-        @Field(order = 5, type = Type.S8) public final byte s8;
-        @Field(order = 6, type = Type.S16) public final short s16;
-        @Field(order = 7, type = Type.S32) public final int s32;
-        @Field(order = 8, type = Type.S64) public final long s64;
-        @Field(order = 9, type = Type.UBE16) public final int ube16;
-        @Field(order = 10, type = Type.UBE32) public final long ube32;
-        @Field(order = 11, type = Type.UBE63) public final long ube63;
-        @Field(order = 12, type = Type.UBE64) public final BigInteger ube64;
-        @Field(order = 13, type = Type.ByteArray, arraysize = 12) public final byte[] bytes;
-        @Field(order = 14, type = Type.EUI48) public final MacAddress eui48;
-        @Field(order = 15, type = Type.Ipv4Address) public final Inet4Address ipv4Address;
-        @Field(order = 16, type = Type.Ipv6Address) public final Inet6Address ipv6Address;
-        @Field(order = 17, type = Type.IpAddress) public final InetAddress ipAddress;
+        @Field(order = 0, type = Type.U8) public short u8;
+        @Field(order = 1, type = Type.U16) public int u16;
+        @Field(order = 2, type = Type.U32) public long u32;
+        @Field(order = 3, type = Type.U63) public long u63;
+        @Field(order = 4, type = Type.U64) public BigInteger u64;
+        @Field(order = 5, type = Type.S8) public byte s8;
+        @Field(order = 6, type = Type.S16) public short s16;
+        @Field(order = 7, type = Type.S32) public int s32;
+        @Field(order = 8, type = Type.S64) public long s64;
+        @Field(order = 9, type = Type.UBE16) public int ube16;
+        @Field(order = 10, type = Type.UBE32) public long ube32;
+        @Field(order = 11, type = Type.UBE63) public long ube63;
+        @Field(order = 12, type = Type.UBE64) public BigInteger ube64;
+        @Field(order = 13, type = Type.ByteArray, arraysize = 12) public byte[] bytes;
+        @Field(order = 14, type = Type.EUI48) public MacAddress eui48;
+        @Field(order = 15, type = Type.Ipv4Address) public Inet4Address ipv4Address;
+        @Field(order = 16, type = Type.Ipv6Address) public Inet6Address ipv6Address;
+        @Field(order = 17, type = Type.IpAddress) public InetAddress ipAddress;
+
+        FullTypeMessage() {}
 
         FullTypeMessage(final short u8, final int u16, final long u32, final long u63,
                 final BigInteger u64, final byte s8, final short s16, final int s32, final long s64,
@@ -918,24 +954,7 @@ public class StructTest {
         final FullTypeMessage msg = doParsingMessageTest(FULL_TYPE_DATA, FullTypeMessage.class,
                 ByteOrder.BIG_ENDIAN);
 
-        assertEquals(255, msg.u8);
-        assertEquals(65535, msg.u16);
-        assertEquals(4294967295L, msg.u32);
-        assertEquals(9223372036854775807L, msg.u63);
-        assertEquals(new BigInteger("18446744073709551615"), msg.u64);
-        assertEquals(127, msg.s8);
-        assertEquals(32767, msg.s16);
-        assertEquals(2147483647, msg.s32);
-        assertEquals(9223372036854775807L, msg.s64);
-        assertEquals(32767, msg.ube16);
-        assertEquals(2147483647, msg.ube32);
-        assertEquals(9223372036854775807L, msg.ube63);
-        assertEquals(new BigInteger("18446744073709551615"), msg.ube64);
-        assertArrayEquals(TEST_PREFIX64, msg.bytes);
-        assertEquals(MacAddress.fromString("00:11:22:33:44:55"), msg.eui48);
-        assertEquals(TEST_IPV4_ADDRESS, msg.ipv4Address);
-        assertEquals(TEST_IPV6_ADDRESS, msg.ipv6Address);
-        assertEquals(TEST_IPV4_ADDRESS, msg.ipAddress);
+        verifyFullTypeMessage(msg);
 
         assertEquals(114, msg.getSize(FullTypeMessage.class));
         assertArrayEquals(toByteBuffer(FULL_TYPE_DATA).array(),
@@ -1102,6 +1121,35 @@ public class StructTest {
         assertNotEquals(0, msg1.hashCode());
         assertTrue(msg.equals(msg1));
         assertEquals(msg.hashCode(), msg1.hashCode());
+
+        // Check the cases of a byte[] field
+        final FullTypeMessage msg2 = new FullTypeMessage(msg.u8, msg.u16, msg.u32, msg.u63, msg.u64,
+                msg.s8, msg.s16, msg.s32, msg.s64, msg.ube16, msg.ube32, msg.ube63, msg.ube64,
+                msg.bytes.clone(), msg.eui48, msg.ipv4Address, msg.ipv6Address, msg.ipAddress);
+        assertTrue(msg.equals(msg2));
+        assertEquals(msg.hashCode(), msg2.hashCode());
+
+        // Check the cases of a field where getFieldValue() returns null
+        final FullTypeMessage msgNull1 = new FullTypeMessage((short) 0xff, (int) 0xffff,
+                (long) 0xffffffffL, (long) 0x7fffffffffffffffL,
+                null /* u64 */, (byte) 0x7f, (short) 0x7fff,
+                (int) 0x7fffffff, (long) 0x7fffffffffffffffL, (int) 0x7fff, (long) 0x7fffffffL,
+                (long) 0x7fffffffffffffffL, new BigInteger("18446744073709551615"),
+                null /* bytes */, null /* eui48 */, TEST_IPV4_ADDRESS, null /* ipv6Address */,
+                TEST_IPV4_ADDRESS);
+        final FullTypeMessage msgNull2 = new FullTypeMessage((short) 0xff, (int) 0xffff,
+                (long) 0xffffffffL, (long) 0x7fffffffffffffffL,
+                null /* u64 */, (byte) 0x7f, (short) 0x7fff,
+                (int) 0x7fffffff, (long) 0x7fffffffffffffffL, (int) 0x7fff, (long) 0x7fffffffL,
+                (long) 0x7fffffffffffffffL, new BigInteger("18446744073709551615"),
+                null /* bytes */, null /* eui48 */, TEST_IPV4_ADDRESS, null /* ipv6Address */,
+                TEST_IPV4_ADDRESS);
+
+        assertNotEquals(0, msgNull1.hashCode());
+        assertNotEquals(0, msgNull2.hashCode());
+        assertTrue(msgNull1.equals(msgNull2));
+        assertEquals(msgNull1.hashCode(), msgNull2.hashCode());
+        assertNotEquals(msg.hashCode(), msgNull1.hashCode());
     }
 
     public static class InvalidByteArray extends Struct {
@@ -1115,7 +1163,7 @@ public class StructTest {
 
         // Actual byte array size doesn't match the size declared in the annotation.
         msg.bytes = new byte[16];
-        assertThrows(IllegalStateException.class, () -> msg.writeToBytes());
+        assertThrows(IllegalStateException.class, () -> msg.toByteArray());
 
         final ByteBuffer output = ByteBuffer.allocate(Struct.getSize(InvalidByteArray.class));
         output.order(ByteOrder.LITTLE_ENDIAN);
@@ -1128,7 +1176,7 @@ public class StructTest {
                 InvalidByteArray.class, ByteOrder.BIG_ENDIAN);
 
         msg.bytes = null;
-        assertThrows(NullPointerException.class, () -> msg.writeToBytes());
+        assertThrows(NullPointerException.class, () -> msg.toByteArray());
 
         final ByteBuffer output = ByteBuffer.allocate(Struct.getSize(InvalidByteArray.class));
         output.order(ByteOrder.LITTLE_ENDIAN);
@@ -1176,7 +1224,7 @@ public class StructTest {
             Struct.getSize(LongArrayMessage.class)
         );
         assertArrayEquals(
-            toByteBuffer(LONG_ARRAY_DATA).array(), msg.writeToBytes());
+            toByteBuffer(LONG_ARRAY_DATA).array(), msg.toByteArray());
     }
 
     public static class LongArrayMessageWithZeroLengthArray extends Struct {
@@ -1197,5 +1245,203 @@ public class StructTest {
         final ByteBuffer buf = toByteBuffer(LONG_ARRAY_DATA);
         assertThrows(IllegalArgumentException.class,
                 () -> Struct.parse(LongArrayMessageWithZeroLengthArray.class, buf));
+    }
+    private void verifyFullTypeMessage(FullTypeMessage msg) {
+        assertEquals(255, msg.u8);
+        assertEquals(65535, msg.u16);
+        assertEquals(4294967295L, msg.u32);
+        assertEquals(9223372036854775807L, msg.u63);
+        assertEquals(new BigInteger("18446744073709551615"), msg.u64);
+        assertEquals(127, msg.s8);
+        assertEquals(32767, msg.s16);
+        assertEquals(2147483647, msg.s32);
+        assertEquals(9223372036854775807L, msg.s64);
+        assertEquals(32767, msg.ube16);
+        assertEquals(2147483647, msg.ube32);
+        assertEquals(9223372036854775807L, msg.ube63);
+        assertEquals(new BigInteger("18446744073709551615"), msg.ube64);
+        assertArrayEquals(TEST_PREFIX64, msg.bytes);
+        assertEquals(MacAddress.fromString("00:11:22:33:44:55"), msg.eui48);
+        assertEquals(TEST_IPV4_ADDRESS, msg.ipv4Address);
+        assertEquals(TEST_IPV6_ADDRESS, msg.ipv6Address);
+        assertEquals(TEST_IPV4_ADDRESS, msg.ipAddress);
+    }
+
+    @Test
+    public void testReadFromByteBuffer() {
+        final FullTypeMessage target = new FullTypeMessage();
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        target.readFromByteBuffer(buf);
+        verifyFullTypeMessage(target);
+    }
+
+    @Test
+    public void testReadFromByteBuffer_ImmutableStruct_Throws() {
+        final HeaderMsgWithConstructor msg = new HeaderMsgWithConstructor(
+                (short) 0, 0, 0, (short) 0, (short) 0);
+        final ByteBuffer buf = toByteBuffer(HDR_EMPTY);
+        assertThrows(IllegalArgumentException.class, () -> msg.readFromByteBuffer(buf));
+    }
+
+    @Test
+    public void testReadFromByteArray() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+
+        final byte[] bytes = original.toByteArray();
+        final FullTypeMessage target = new FullTypeMessage();
+        target.readFromByteArray(bytes);
+        verifyFullTypeMessage(target);
+    }
+
+    @Test
+    public void testReadFromByteArray_Offset() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+        final byte[] bytes = original.toByteArray();
+
+        final int offset = 10;
+        final byte[] paddedBytes = new byte[bytes.length + offset + 5];
+        System.arraycopy(bytes, 0, paddedBytes, offset, bytes.length);
+
+        final FullTypeMessage target = new FullTypeMessage();
+        target.readFromByteArray(paddedBytes, offset);
+        verifyFullTypeMessage(target);
+    }
+
+    @Test
+    public void testIBlobParse_ByteBuffer() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage msg = IBlob.parse(FullTypeMessage.class, buf);
+        verifyFullTypeMessage(msg);
+    }
+
+    @Test
+    public void testIBlobParse_ByteArray() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+
+        final byte[] bytes = original.toByteArray();
+        final FullTypeMessage msg = IBlob.parse(FullTypeMessage.class, bytes);
+        verifyFullTypeMessage(msg);
+    }
+
+    @Test
+    public void testStructParse_ByteArrayOffset() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+        final byte[] bytes = original.toByteArray();
+
+        final int offset = 10;
+        final byte[] paddedBytes = new byte[bytes.length + offset];
+        System.arraycopy(bytes, 0, paddedBytes, offset, bytes.length);
+
+        final FullTypeMessage msg = Struct.parse(FullTypeMessage.class, paddedBytes, offset);
+        verifyFullTypeMessage(msg);
+    }
+
+    @Test
+    public void testIBlobParse_ByteArrayOffset() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+        final byte[] bytes = original.toByteArray();
+
+        final int offset = 10;
+        final byte[] paddedBytes = new byte[bytes.length + offset];
+        System.arraycopy(bytes, 0, paddedBytes, offset, bytes.length);
+
+        final FullTypeMessage msg = IBlob.parse(FullTypeMessage.class, paddedBytes, offset);
+        verifyFullTypeMessage(msg);
+    }
+
+    @Test
+    public void testWriteToByteArray() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+        final byte[] expectedBytes = original.toByteArray();
+
+        final byte[] output = new byte[original.getSize()];
+        original.writeToByteArray(output);
+        assertArrayEquals(expectedBytes, output);
+    }
+
+    @Test
+    public void testWriteToByteArray_Offset() {
+        final ByteBuffer buf = toByteBuffer(FULL_TYPE_DATA);
+        final FullTypeMessage original = Struct.parse(FullTypeMessage.class, buf);
+        final byte[] expectedBytes = original.toByteArray();
+
+        final int offset = 10;
+        final byte[] output = new byte[expectedBytes.length + offset + 5];
+        original.writeToByteArray(output, offset);
+
+        final byte[] extracted = Arrays.copyOfRange(output, offset, offset + expectedBytes.length);
+        assertArrayEquals(expectedBytes, extracted);
+    }
+
+    @Test
+    public void testBasicStructSizes() {
+        assertEquals(1, Bool.STRUCT_SIZE);
+        assertEquals(1, Bool.BLOB_SIZE);
+        assertEquals(1, IBlob.getSize(Bool.class));
+
+        assertEquals(1, U8.STRUCT_SIZE);
+        assertEquals(1, U8.BLOB_SIZE);
+        assertEquals(1, IBlob.getSize(U8.class));
+
+        assertEquals(4, S32.STRUCT_SIZE);
+        assertEquals(4, S32.BLOB_SIZE);
+        assertEquals(4, IBlob.getSize(S32.class));
+
+        assertEquals(4, U32.STRUCT_SIZE);
+        assertEquals(4, U32.BLOB_SIZE);
+        assertEquals(4, IBlob.getSize(U32.class));
+
+        assertEquals(8, S64.STRUCT_SIZE);
+        assertEquals(8, S64.BLOB_SIZE);
+        assertEquals(8, IBlob.getSize(S64.class));
+    }
+
+    public static class StructWithMismatchBlobSize extends Struct {
+        public static final int BLOB_SIZE = 100; // Actual reflection size is 4
+
+        @Field(order = 0, type = Type.S32)
+        public final int val;
+
+        public StructWithMismatchBlobSize(int val) {
+            this.val = val;
+        }
+    }
+
+    public static class StructWithMismatchStructSize extends Struct {
+        public static final int STRUCT_SIZE = 100; // Actual reflection size is 4
+
+        @Field(order = 0, type = Type.S32)
+        public final int val;
+
+        public StructWithMismatchStructSize(int val) {
+            this.val = val;
+        }
+    }
+
+    public static class StructWithMatchingSizes extends Struct {
+        public static final int STRUCT_SIZE = 4;
+        public static final int BLOB_SIZE = STRUCT_SIZE;
+
+        @Field(order = 0, type = Type.S32)
+        public final int val;
+
+        public StructWithMatchingSizes(int val) {
+            this.val = val;
+        }
+    }
+
+    @Test
+    public void testStructSizeConstantsCheck() {
+        assertThrows(IllegalArgumentException.class, () -> new StructWithMismatchBlobSize(1));
+        assertThrows(IllegalArgumentException.class, () -> new StructWithMismatchStructSize(1));
+
+        final StructWithMatchingSizes valid = new StructWithMatchingSizes(42);
+        assertEquals(4, valid.getSize());
     }
 }

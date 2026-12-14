@@ -17,6 +17,7 @@
 package android.net.nsd;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.LongDef;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
@@ -31,8 +32,6 @@ import java.lang.annotation.RetentionPolicy;
  * offload some of mDns network traffic before it reached android OS. This can improve the
  * power consumption performance of the host system by not always waking up the OS to handle
  * the mDns packet when the device is in low power mode.
- *
- * @hide
  */
 @SystemApi
 public interface OffloadEngine {
@@ -63,9 +62,7 @@ public interface OffloadEngine {
      */
     int OFFLOAD_CAPABILITY_BYPASS_MULTICAST_LOCK = 1;
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @LongDef(flag = true, prefix = {"OFFLOAD_TYPE"}, value = {
             OFFLOAD_TYPE_REPLY,
@@ -75,9 +72,7 @@ public interface OffloadEngine {
     })
     @interface OffloadType {}
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @LongDef(flag = true, prefix = {"OFFLOAD_CAPABILITY"}, value = {
             OFFLOAD_CAPABILITY_BYPASS_MULTICAST_LOCK

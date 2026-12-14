@@ -57,6 +57,20 @@
       ]
     },
     {
+      "name": "CtsNetTestCasesMaxTargetSdk37",
+      "options": [
+        {
+          "exclude-annotation": "com.android.testutils.SkipPresubmit"
+        },
+        {
+          "exclude-annotation": "com.android.testutils.SkipMainlinePresubmit"
+        },
+        {
+          "exclude-annotation": "androidx.test.filters.RequiresDevice"
+        }
+      ]
+    },
+    {
       "name": "CtsNetTestCasesLocalNetNoPermissions",
       "options": [
         {
@@ -89,6 +103,9 @@
     },
     {
       "name": "ServiceConnectivityResourcesTests"
+    },
+    {
+      "name": "MultiPacProcessorTests"
     },
     {
       "name": "libnetworkstats_test"
@@ -158,6 +175,9 @@
     {
       "name": "ServiceConnectivityResourcesTests"
     },
+    {
+      "name": "MultiPacProcessorTests"
+    },
     // Run in addition to mainline-presubmit as mainline-presubmit is not
     // supported in every branch.
     {
@@ -196,6 +216,17 @@
     },
     {
       "name": "CtsNetTestCasesMaxTargetSdk33",
+      "options": [
+        {
+          "exclude-annotation": "com.android.testutils.SkipPresubmit"
+        },
+        {
+          "exclude-annotation": "androidx.test.filters.RequiresDevice"
+        }
+      ]
+    },
+    {
+      "name": "CtsNetTestCasesMaxTargetSdk37",
       "options": [
         {
           "exclude-annotation": "com.android.testutils.SkipPresubmit"
@@ -293,6 +324,17 @@
     }
   ],
   "hsum-presubmit": [
+    {
+      "name": "ConnectivityCoverageTests",
+      "options": [
+        {
+          "exclude-annotation": "com.android.testutils.NetworkStackModuleTest"
+        },
+        {
+          "exclude-annotation": "com.android.testutils.SkipPresubmit"
+        }
+      ]
+    },
     {
       "name": "CtsNetTestCases",
       "options": [

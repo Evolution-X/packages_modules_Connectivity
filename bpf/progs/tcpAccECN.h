@@ -20,12 +20,14 @@
  */
 
 DEFINE_BPF_MAP_NO_NETD(l4s_conn_counter, ARRAY, uint32_t, uint32_t, 1)
-DEFINE_BPF_MAP_NO_NETD(l4s_accecn_enabled_map, ARRAY, uint32_t, bool, 1)
+DEFINE_BPF_MAP_NO_NETD(l4s_accecn_enabled_map, ARRAY, uint32_t, uint8_t, 1)
 
-function bool is_l4s_enabled() {
+function bool is_l4s_enabled(const struct automatic_bool automatic) {
     const uint32_t zero = 0;
-    bool *enabled = bpf_l4s_accecn_enabled_map_lookup_elem(&zero);
-    return enabled && *enabled;
+    uint8_t *enabled = bpf_l4s_accecn_enabled_map_lookup_elem(&zero);
+    if (!enabled) return false;
+    if (*enabled == L4S_ENABLED) return true;
+    return automatic.automatic && (*enabled == L4S_AUTOMATIC);
 }
 
 typedef struct {
@@ -46,61 +48,86 @@ typedef struct {
 } tcp_accecn_option;
 STRUCT_SIZE(tcp_accecn_option, 1 + 1 + 3 * 3); // 11
 
+struct find_accecn_ctx {
+    struct __sk_buff *skb;
+    uint64_t offset;
+    uint64_t end_off;
+    uint64_t opt_off;
+    long result;
+};
+
+callback long find_accecn_opt(__unused uint64_t index, void *ctx_) {
+    struct find_accecn_ctx *ctx = ctx_;
+
+    // is there still room for a true option?
+    if (ctx->opt_off + 2 > ctx->end_off) return 1;
+
+    // in case of EOL/NOP we'll read garbage length, but it doesn't hurt us
+    struct {
+        uint8_t kind, length;
+    } option;
+    if (bpf_skb_load_bytes(ctx->skb, ctx->opt_off, &option, sizeof(option))) return 1;
+
+    // TCP option 'End of Option List' - no length field, done.
+    if (option.kind == 0) return 1;
+
+    // TCP option 'No-Operation' - no length field (used for padding)
+    if (option.kind == 1) {
+        ctx->opt_off++;
+        return 0;
+    }
+
+    // all other TCP options have a length field, and it MUST be >= 2
+    if (option.length < 2) return 1;
+
+    // does the TCP option fit in the TCP header?
+    if (ctx->opt_off + option.length > ctx->end_off) return 1;
+
+    // TCP options 'Accurate ECN Order 0/1 (AccECN0/1)'
+    if (option.kind == 172 || option.kind == 174) {
+        ctx->result = ctx->opt_off - ctx->offset;
+        return 1;
+    }
+
+    // Move on to the next option
+    ctx->opt_off += option.length;
+    return 0;
+}
+
 // prefer long/u64 because they're native register size.
 // int/u32 require constant <<=32 >>=32 adjustments
-procedure long find_accecn_options_offset(struct __sk_buff *skb, uint64_t offset) {
+global long find_accecn_options_offset(struct __sk_buff *skb, uint64_t offset) {
     struct tcphdr tcp_header;
     if (bpf_skb_load_bytes(skb, offset, &tcp_header, sizeof(tcp_header))) return -1;
 
     // nibble, so 0..15, counts u32s, so 0..60, but 20 tcp header + 0..40 options
     if (tcp_header.doff < 5) return -1;  // invalid TCP header
 
-    const uint64_t end_off = offset + tcp_header.doff * 4;
-    uint64_t opt_off = offset + sizeof(tcp_header);
+    struct find_accecn_ctx ctx = {
+        .skb = skb,
+        .offset = offset,
+        .end_off = offset + tcp_header.doff * 4,
+        .opt_off = offset + sizeof(tcp_header),
+        .result = -1,
+    };
 
+#ifdef BPF_USE_FUNCS
+    bpf_loop(40, find_accecn_opt, &ctx, 0);
+#else
     // in theory could have up to 40 NOPs, so really 8 should be 40
     for (uint64_t i = 0; i < 8; i++) {
-        // is there still room for a true option?
-        if (opt_off + 2 > end_off) break;
-
-        // in case of EOL/NOP we'll read garbage length, but it doesn't hurt us
-        struct {
-          uint8_t kind, length;
-        } option;
-        if (bpf_skb_load_bytes(skb, opt_off, &option, sizeof(option))) return -1;
-
-        // TCP option 'End of Option List' - no length field, done.
-        if (option.kind == 0) break;
-
-        // TCP option 'No-Operation' - no length field (used for padding)
-        if (option.kind == 1) {
-            opt_off++;
-            continue;
-        }
-
-        // all other TCP options have a length field, and it MUST be >= 2
-        if (option.length < 2) break;
-
-        // does the TCP option fit in the TCP header?
-        if (opt_off + option.length > end_off) break;
-
-        // TCP options 'Accurate ECN Order 0/1 (AccECN0/1)'
-        if (option.kind == 172 || option.kind == 174) return opt_off - offset;
-
-        // Move on to the next option
-        opt_off += option.length;
+        if (find_accecn_opt(i, &ctx)) break;
     }
+#endif
 
-    // TCP AccECN option not found
-    return -1;
+    return ctx.result;
 }
 
-procedure void update_accecn_counter(struct __sk_buff* skb) {
-    if (!is_l4s_enabled()) return;
+procedure void update_accecn_counter(struct __sk_buff *skb) {
     struct bpf_sock *sk = skb->sk;
     if (!sk) return;
     SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
-    if (!sks || !sks->l4s.enabled) return;
+    if (!sks || !sks->l4s.enabled || !sks->l4s.syn_ace_sent) return;
 
     void* data = (void*)(long)skb->data;
     void* data_end = (void*)(long)skb->data_end;
@@ -164,19 +191,17 @@ procedure void update_accecn_counter(struct __sk_buff* skb) {
     if (ip_ecn == 0b11) {
         __sync_fetch_and_add(&sks->l4s.ceb, payload_size);
     } else if (ip_ecn == 0b10) {
-       __sync_fetch_and_add(&sks->l4s.e0b, payload_size);
+        __sync_fetch_and_add(&sks->l4s.e0b, payload_size);
     } else if (ip_ecn == 0b01) {
-       __sync_fetch_and_add(&sks->l4s.e1b, payload_size);
+        __sync_fetch_and_add(&sks->l4s.e1b, payload_size);
     }
 }
 
-DEFINE_BPF_PROG_KVER_RANGE(sockops, accecn_option, AID_SYSTEM, 6_1, 6_18)
-(struct bpf_sock_ops *skops) {
-    if (!is_l4s_enabled()) return 1;
+procedure void do_sockops_accecn(struct bpf_sock_ops *skops) {
     struct bpf_sock *sk = skops->sk;
-    if (!sk) return 1;
+    if (!sk) return;
     SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
-    if (!sks || !sks->l4s.enabled) return 1;
+    if (!sks || !sks->l4s.enabled) return;
     switch (skops->op) {
         case BPF_SOCK_OPS_TCP_CONNECT_CB:
         case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
@@ -210,14 +235,13 @@ DEFINE_BPF_PROG_KVER_RANGE(sockops, accecn_option, AID_SYSTEM, 6_1, 6_18)
             break;
         }
     }
-    return 1;
 }
 
-function void do_egress_accecn(struct __sk_buff* skb, const struct rawip_bool rawip) {
+function void do_egress_accecn(struct __sk_buff *skb, const struct rawip_bool rawip,
+                               const struct automatic_bool automatic) {
     const bool is_ethernet = !rawip.rawip;
     const int l2_header_size = is_ethernet ? sizeof(struct ethhdr) : 0;
 
-    if (!is_l4s_enabled()) return;
     struct bpf_sock *sk = skb->sk;
     if (!sk) return;
     SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
@@ -254,15 +278,20 @@ function void do_egress_accecn(struct __sk_buff* skb, const struct rawip_bool ra
 
     // if SYN, then set ACE to 111
     if (tcph->syn && !tcph->ack) {
+        if (sks->l4s.syn_ace_sent) return;
+        if (!is_l4s_enabled(automatic)) return;
         __u16 cur_flags = load_half(skb, tcp_flags_offset);  // load_half() implicitly ntohs()
         __be16 new_flags = htons(cur_flags | 0x01c0);
         __u8 cur_ace = (cur_flags & 0x01c0) >> 6;
 
-        // connection requesting AccECN by default
+        // Userspace cannot set these flags on SYN (no socket option exists).
+        // If they are already set, the kernel's own TCP stack is requesting
+        // AccECN, so we should just return and let the kernel handle it.
         if (cur_ace == 0b111) return;
 
         if (bpf_l4_csum_replace(skb, tcp_csum_offset, htons(cur_flags), new_flags, 2)) return;
         if (bpf_skb_store_bytes(skb, tcp_flags_offset, &new_flags, sizeof(new_flags), 0)) return;
+        sks->l4s.syn_ace_sent = true;
         return;
     }
 
@@ -284,14 +313,26 @@ function void do_egress_accecn(struct __sk_buff* skb, const struct rawip_bool ra
     bpf_skb_store_bytes(skb, ip_tos_offset, &new_tos, sizeof(new_tos), 0);
 }
 
-DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_eth, AID_SYSTEM, 6_1, 6_18)
+DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_eth, AID_SYSTEM, 6_1, 7_3)
 (struct __sk_buff* skb) {
-    do_egress_accecn(skb, ETHER);
+    do_egress_accecn(skb, ETHER, MANUAL);
     return TC_ACT_PIPE;
 }
 
-DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_rawip, AID_SYSTEM, 6_1, 6_18)
+DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_auto_eth, AID_SYSTEM, 6_1, 7_3)
+(struct __sk_buff *skb) {
+    do_egress_accecn(skb, ETHER, AUTO);
+    return TC_ACT_PIPE;
+}
+
+DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_rawip, AID_SYSTEM, 6_1, 7_3)
 (struct __sk_buff* skb) {
-    do_egress_accecn(skb, RAWIP);
+    do_egress_accecn(skb, RAWIP, MANUAL);
+    return TC_ACT_PIPE;
+}
+
+DEFINE_BPF_PROG_KVER_RANGE(schedcls, egress_accecn_auto_rawip, AID_SYSTEM, 6_1, 7_3)
+(struct __sk_buff *skb) {
+    do_egress_accecn(skb, RAWIP, AUTO);
     return TC_ACT_PIPE;
 }

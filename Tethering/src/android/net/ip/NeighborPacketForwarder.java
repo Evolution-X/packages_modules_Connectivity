@@ -27,6 +27,7 @@ import static android.system.OsConstants.SOCK_RAW;
 
 import static com.android.net.module.util.SocketUtils.closeSocketQuietly;
 
+import android.annotation.Hide;
 import android.net.util.SocketUtils;
 import android.os.Handler;
 import android.system.ErrnoException;
@@ -37,8 +38,11 @@ import com.android.net.module.util.InterfaceParams;
 import com.android.net.module.util.PacketReader;
 import com.android.networkstack.tethering.util.TetheringUtils;
 
+import androidx.annotation.Nullable;
+
 import java.io.FileDescriptor;
 import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.SocketException;
@@ -50,9 +54,8 @@ import java.util.Arrays;
  *
  * Forward NA packets from upstream iface to tethered iface
  * and NS packets from tethered iface to upstream iface.
- *
- * @hide
  */
+@Hide
 public class NeighborPacketForwarder extends PacketReader {
     private final String mTag;
 
@@ -138,15 +141,18 @@ public class NeighborPacketForwarder extends PacketReader {
         return mFd;
     }
 
+    @Nullable
     private Inet6Address getIpv6DestinationAddress(byte[] recvbuf) {
-        Inet6Address dstAddr;
         try {
-            dstAddr = (Inet6Address) Inet6Address.getByAddress(Arrays.copyOfRange(recvbuf,
+            final InetAddress dstAddr = InetAddress.getByAddress(Arrays.copyOfRange(recvbuf,
                     IPV6_DST_ADDR_OFFSET, IPV6_DST_ADDR_OFFSET + IPV6_ADDR_LEN));
-        } catch (UnknownHostException | ClassCastException impossible) {
-            throw new AssertionError("16-byte array not valid IPv6 address?");
+            if (dstAddr instanceof Inet6Address) {
+                return (Inet6Address) dstAddr;
+            }
+            return null;
+        } catch (UnknownHostException impossible) {
+            return null;
         }
-        return dstAddr;
     }
 
     @Override
@@ -159,8 +165,8 @@ public class NeighborPacketForwarder extends PacketReader {
         if (length < IPV6_HEADER_LEN) {
             return;
         }
-        Inet6Address destv6 = getIpv6DestinationAddress(recvbuf);
-        if (!destv6.isMulticastAddress()) {
+        final Inet6Address destv6 = getIpv6DestinationAddress(recvbuf);
+        if (destv6 == null || !destv6.isMulticastAddress()) {
             return;
         }
         InetSocketAddress dest = new InetSocketAddress(destv6, 0);

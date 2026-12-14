@@ -76,7 +76,6 @@ import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
 import static com.android.modules.utils.build.SdkLevel.isAtLeastT;
 import static com.android.modules.utils.build.SdkLevel.isAtLeastV;
-import static com.android.net.module.util.ConnectivityCommonFlags.USE_ROUTE_PARCEL_IPCS;
 import static com.android.net.module.util.Inet4AddressUtils.inet4AddressToIntHTH;
 import static com.android.net.module.util.Inet4AddressUtils.intToInet4AddressHTH;
 import static com.android.net.module.util.NetworkStackConstants.RFC7421_PREFIX_LENGTH;
@@ -88,7 +87,6 @@ import static com.android.networkstack.tethering.Tethering.UserRestrictionAction
 import static com.android.networkstack.tethering.TetheringConfiguration.TETHER_FORCE_USB_FUNCTIONS;
 import static com.android.networkstack.tethering.TetheringConfiguration.TETHER_USB_NCM_FUNCTION;
 import static com.android.networkstack.tethering.TetheringConfiguration.TETHER_USB_RNDIS_FUNCTION;
-import static com.android.networkstack.tethering.TetheringFeatureFlags.TETHERING_AND_P2P_GO_LOCAL_AGENT;
 import static com.android.networkstack.tethering.TetheringNotificationUpdater.DOWNSTREAM_NONE;
 import static com.android.networkstack.tethering.UpstreamNetworkMonitor.EVENT_ON_CAPABILITIES;
 import static com.android.testutils.TestPermissionUtil.runAsShell;
@@ -153,6 +151,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.MacAddress;
 import android.net.Network;
+import android.net.NetworkAgent;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.net.TetherStatesParcel;
@@ -171,6 +170,7 @@ import android.net.dhcp.IDhcpServer;
 import android.net.ip.DadProxy;
 import android.net.ip.IpServer;
 import android.net.ip.RouterAdvertisementDaemon;
+import android.net.resolv.unstable.IDnsResolverUnstable;
 import android.net.wifi.SoftApConfiguration;
 import android.net.wifi.SoftApState;
 import android.net.wifi.WifiClient;
@@ -210,7 +210,6 @@ import com.android.net.module.util.InterfaceParams;
 import com.android.net.module.util.PrivateAddressCoordinator;
 import com.android.net.module.util.RoutingCoordinatorManager;
 import com.android.net.module.util.RoutingCoordinatorService;
-import com.android.net.module.util.SdkUtil;
 import com.android.net.module.util.SharedLog;
 import com.android.net.module.util.ip.IpNeighborMonitor;
 import com.android.networkstack.tethering.TestConnectivityManager.TestNetworkAgent;
@@ -219,8 +218,7 @@ import com.android.testutils.DevSdkIgnoreRule;
 import com.android.testutils.DevSdkIgnoreRule.IgnoreAfter;
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo;
 import com.android.testutils.MiscAsserts;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule;
-import com.android.tethering.mainline.beta.Flags;
+import com.android.testutils.SetFeatureFlagsRule;
 
 import org.junit.After;
 import org.junit.Before;
@@ -237,6 +235,7 @@ import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -296,6 +295,7 @@ public class TetheringTest {
     private static final int TETHER_USB_RNDIS_NCM_FUNCTIONS = 2;
 
     private static final int DHCPSERVER_START_TIMEOUT_MS = 1000;
+    private static final int NETWORK_AGENT_VERIFY_TIMEOUT_MS = 1000;
 
     private static final Network[] NULL_NETWORK = new Network[] {null};
 
@@ -325,6 +325,7 @@ public class TetheringTest {
     @Mock private TetheringManager.TetheredInterfaceRequest mTetheredInterfaceRequest;
     @Mock private TetheringMetrics mTetheringMetrics;
     @Mock private PrivateAddressCoordinator.Dependencies mPrivateAddressCoordinatorDependencies;
+    @Mock private IDnsResolverUnstable mDnsResolverUnstable;
 
     private MockIpServerDependencies mIpServerDependencies;
     private final MockTetheringDependencies mTetheringDependencies =
@@ -477,22 +478,16 @@ public class TetheringTest {
         @Override
         public boolean isTetheringFeatureNotChickenedOut(@NonNull Context context,
                 @NonNull String name) {
-            return switch (name) {
-                // Use one flag for mocking to reduce test complexity.
-                case TETHERING_AND_P2P_GO_LOCAL_AGENT -> mFeatureFlags.getOrDefault(
-                        Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT, false);
-                default -> throw new IllegalArgumentException("Unknown flag " + name);
-            };
-        }
-
-        @Override
-        public boolean isTetheringAndP2pGoLocalAgentBetaFlagEnabled() {
-            return mFeatureFlags.getOrDefault(Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT, false);
-        }
-
-        @Override
-        public boolean isFeatureNotChickenedOut(Context context, String name) {
             return mFeatureFlags.getOrDefault(name, true);
+        }
+
+        @Override
+        public NetworkAgent makeNetworkAgent(@NonNull Context context, @NonNull Looper looper,
+                @NonNull String logTag, int interfaceType, @NonNull LinkProperties lp) {
+            final NetworkAgent agent = mock(NetworkAgent.class);
+            final Network network = mock(Network.class);
+            when(agent.getNetwork()).thenReturn(network);
+            return agent;
         }
     }
 
@@ -571,8 +566,7 @@ public class TetheringTest {
             RoutingCoordinatorService service = new RoutingCoordinatorService(
                     getINetd(context, log),
                             cm::getAllNetworks,
-                            mPrivateAddressCoordinatorDependencies,
-                            false /* bluetoothTetheringUseRandomAddress */);
+                            mPrivateAddressCoordinatorDependencies);
             mRoutingCoordinatorManager = spy(new RoutingCoordinatorManager(context, service));
             return mRoutingCoordinatorManager;
         }
@@ -582,6 +576,11 @@ public class TetheringTest {
                 int subId) {
             mConfig = spy(new FakeTetheringConfiguration(ctx, log, subId));
             return mConfig;
+        }
+
+        @Override
+        public @NonNull IDnsResolverUnstable getDnsResolverUnstable(Context ctx, SharedLog log) {
+            return mDnsResolverUnstable;
         }
 
         @Override
@@ -926,6 +925,11 @@ public class TetheringTest {
 
     private void sendWifiP2pConnectionChanged(
             boolean isGroupFormed, boolean isGroupOwner, String ifname) {
+        sendWifiP2pConnectionChanged(isGroupFormed, isGroupOwner, ifname, null);
+    }
+
+    private void sendWifiP2pConnectionChanged(
+            boolean isGroupFormed, boolean isGroupOwner, String ifname, Inet4Address gateway) {
         WifiP2pGroup group = null;
         WifiP2pInfo p2pInfo = new WifiP2pInfo();
         p2pInfo.groupFormed = isGroupFormed;
@@ -940,6 +944,10 @@ public class TetheringTest {
         when(intent.getAction()).thenReturn(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
         when(intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO)).thenReturn(p2pInfo);
         when(intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_GROUP)).thenReturn(group);
+        if (SdkLevel.isAtLeastC()) {
+            when(intent.getSerializableExtra(Tethering.EXTRA_WIFI_P2P_GATEWAY_IPV4_ADDRESS,
+                    Inet4Address.class)).thenReturn(gateway);
+        }
 
         mServiceContext.sendBroadcastAsUserMultiplePermissions(intent, UserHandle.ALL,
                 P2P_RECEIVER_PERMISSIONS_FOR_BROADCAST);
@@ -1088,15 +1096,14 @@ public class TetheringTest {
         failingLocalOnlyHotspotLegacyApBroadcast(false);
     }
 
-    private boolean isTetheringNetworkAgentFeatureEnabled() {
-        return isAtLeastV() && mFeatureFlags.getOrDefault(
-                Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT, false);
+    private boolean isUsingLocalNetworkAgents() {
+        return isAtLeastV();
     }
 
-    private void verifyStopHotpot(boolean isLocalOnly) throws Exception {
+    private void verifyStopHotspot() throws Exception {
         verify(mNetd).tetherApplyDnsInterfaces();
         verify(mNetd).tetherInterfaceRemove(TEST_WLAN_IFNAME);
-        if (!isLocalOnly && isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
         } else {
             verify(mNetd).networkRemoveInterface(INetd.LOCAL_NET_ID, TEST_WLAN_IFNAME);
@@ -1105,7 +1112,7 @@ public class TetheringTest {
         verify(mNetd, times(3)).interfaceSetCfg(any(InterfaceConfigurationParcel.class));
         verify(mNetd).tetherStop();
         verify(mNetd).ipfwdDisableForwarding(TETHERING_NAME);
-        verify(mWifiManager, times(3)).updateInterfaceIpState(
+        verify(mWifiManager, times(2)).updateInterfaceIpState(
                 TEST_WLAN_IFNAME, WifiManager.IFACE_IP_MODE_UNSPECIFIED);
         verifyNoMoreInteractions(mNetd);
         verifyNoMoreInteractions(mWifiManager);
@@ -1119,7 +1126,7 @@ public class TetheringTest {
     }
 
     private void verifyStartHotspot(boolean isLocalOnly) throws Exception {
-        final boolean expectAgentEnabled = !isLocalOnly && isTetheringNetworkAgentFeatureEnabled();
+        final boolean expectAgentEnabled = isUsingLocalNetworkAgents();
         verifyInterfaceServingModeStarted(TEST_WLAN_IFNAME, expectAgentEnabled);
         verifyTetheringBroadcast(TEST_WLAN_IFNAME, EXTRA_AVAILABLE_TETHER);
         verify(mWifiManager).updateInterfaceIpState(
@@ -1164,7 +1171,7 @@ public class TetheringTest {
         mTethering.interfaceRemoved(TEST_WLAN_IFNAME);
         mLooper.dispatchAll();
 
-        verifyStopHotpot(true /* isLocalOnly */);
+        verifyStopHotspot();
     }
 
     /**
@@ -2102,7 +2109,7 @@ public class TetheringTest {
         mTethering.interfaceRemoved(TEST_WLAN_IFNAME);
         mLooper.dispatchAll();
 
-        verifyStopHotpot(false /* isLocalOnly */);
+        verifyStopHotspot();
     }
 
     @Test
@@ -2188,7 +2195,9 @@ public class TetheringTest {
         sendStartTetheringSoftApCallback(WIFI_AP_STATE_DISABLED, request, TEST_WLAN_IFNAME);
         sendStartTetheringSoftApCallback(WIFI_AP_STATE_ENABLED, request, TEST_WLAN_IFNAME);
 
-        // Verify we go from TETHERED -> AVAILABLE -> TETHERED with the same config.
+        // Verify we go from TETHERED -> EMPTY -> AVAILABLE -> TETHERED with the same config.
+        tetherState = callback.pollTetherStatesChanged();
+        assertTetherStatesNotNullButEmpty(tetherState);
         tetherState = callback.pollTetherStatesChanged();
         assertArrayEquals(tetherState.availableList, new TetheringInterface[] {wifiIface});
         tetherState = callback.pollTetherStatesChanged();
@@ -2247,7 +2256,7 @@ public class TetheringTest {
         // code is refactored the two calls during shutdown will revert to one.
         verify(mNetd, times(3)).interfaceSetCfg(argThat(p -> TEST_WLAN_IFNAME.equals(p.ifName)));
         verify(mNetd, times(1)).tetherInterfaceAdd(TEST_WLAN_IFNAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
             verifyNeverNetworkAddRoute();
         } else {
@@ -2272,7 +2281,7 @@ public class TetheringTest {
         // so it can take down AP mode.
         verify(mNetd, times(1)).tetherApplyDnsInterfaces();
         verify(mNetd, times(1)).tetherInterfaceRemove(TEST_WLAN_IFNAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
         } else {
             verify(mNetd, times(1)).networkRemoveInterface(INetd.LOCAL_NET_ID, TEST_WLAN_IFNAME);
@@ -2616,7 +2625,7 @@ public class TetheringTest {
             sendSoftApEvent(WIFI_AP_STATE_DISABLED, request, TEST_WLAN_IFNAME);
         }
         tetherState = callback2.pollTetherStatesChanged();
-        assertArrayEquals(tetherState.availableList, new TetheringInterface[] {wifiIface});
+        assertTetherStatesNotNullButEmpty(tetherState);
         mLooper.dispatchAll();
         callback2.expectUpstreamChanged(NULL_NETWORK);
         callback2.expectOffloadStatusChanged(TETHER_HARDWARE_OFFLOAD_STOPPED);
@@ -2709,12 +2718,9 @@ public class TetheringTest {
         mLooper.dispatchAll();
         sendStartTetheringSoftApCallback(WIFI_AP_STATE_DISABLED, tetheringRequest,
                 TEST_WLAN_IFNAME);
-        assertArrayEquals(new TetheringInterface[] {wifiIfaceWithoutConfig},
-                callback.pollTetherStatesChanged().availableList);
-        assertArrayEquals(new TetheringInterface[] {wifiIfaceWithoutConfig},
-                differentCallback.pollTetherStatesChanged().availableList);
-        assertArrayEquals(new TetheringInterface[] {wifiIfaceWithoutConfig},
-                settingsCallback.pollTetherStatesChanged().availableList);
+        assertTetherStatesNotNullButEmpty(callback.pollTetherStatesChanged());
+        assertTetherStatesNotNullButEmpty(differentCallback.pollTetherStatesChanged());
+        assertTetherStatesNotNullButEmpty(settingsCallback.pollTetherStatesChanged());
         mLooper.dispatchAll();
         callback.expectUpstreamChanged(NULL_NETWORK);
         callback.expectOffloadStatusChanged(TETHER_HARDWARE_OFFLOAD_STOPPED);
@@ -3137,7 +3143,7 @@ public class TetheringTest {
         }
         sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME);
 
-        verifyInterfaceServingModeStarted(TEST_P2P_IFNAME, false);
+        verifyInterfaceServingModeStarted(TEST_P2P_IFNAME, isUsingLocalNetworkAgents());
         verifyTetheringBroadcast(TEST_P2P_IFNAME, EXTRA_AVAILABLE_TETHER);
         verify(mNetd, times(1)).ipfwdEnableForwarding(TETHERING_NAME);
         verify(mNetd, times(1)).tetherStartWithConfiguration(any());
@@ -3156,7 +3162,11 @@ public class TetheringTest {
 
         verify(mNetd, times(1)).tetherApplyDnsInterfaces();
         verify(mNetd, times(1)).tetherInterfaceRemove(TEST_P2P_IFNAME);
-        verify(mNetd, times(1)).networkRemoveInterface(INetd.LOCAL_NET_ID, TEST_P2P_IFNAME);
+        if (isUsingLocalNetworkAgents()) {
+            verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
+        } else {
+            verify(mNetd, times(1)).networkRemoveInterface(INetd.LOCAL_NET_ID, TEST_P2P_IFNAME);
+        }
         // interfaceSetCfg() called once for enabling and twice for disabling IPv4.
         verify(mNetd, times(3)).interfaceSetCfg(any(InterfaceConfigurationParcel.class));
         verify(mNetd, times(1)).tetherStop();
@@ -3167,6 +3177,51 @@ public class TetheringTest {
         // Asking for the last error after the per-interface state machine
         // has been reaped yields an unknown interface error.
         assertEquals(TETHER_ERROR_UNKNOWN_IFACE, mTethering.getLastErrorForTest(TEST_P2P_IFNAME));
+    }
+
+    @Test
+    public void testWifiP2pExternalGatewayIgnoredAtStartup() throws Exception {
+        assumeTrue(SdkLevel.isAtLeastC());
+        initTetheringOnTestThread();
+        final Inet4Address gateway = (Inet4Address) InetAddress.getByName("192.168.49.1");
+
+        sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME, gateway);
+
+        final ArgumentCaptor<LinkProperties> lpCaptor = ArgumentCaptor.forClass(
+                LinkProperties.class);
+        verify(mIpServerDependencies, timeout(NETWORK_AGENT_VERIFY_TIMEOUT_MS).atLeastOnce())
+                .makeNetworkAgent(any(), any(), anyString(), anyInt(), lpCaptor.capture());
+        assertFalse(lpCaptor.getValue().hasIpv4DefaultRoute());
+    }
+
+    @Test
+    public void testWifiP2pDynamicExternalGateway() throws Exception {
+        assumeTrue(SdkLevel.isAtLeastC());
+        initTetheringOnTestThread();
+
+        final ArgumentCaptor<LinkProperties> lpCaptor = ArgumentCaptor.forClass(
+                LinkProperties.class);
+
+        // 1. Initial connection without external gateway (no default route)
+        sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME, null);
+        verify(mIpServerDependencies, timeout(NETWORK_AGENT_VERIFY_TIMEOUT_MS).times(1))
+                .makeNetworkAgent(any(), any(), anyString(), anyInt(), lpCaptor.capture());
+        assertFalse(lpCaptor.getValue().hasIpv4DefaultRoute());
+        reset(mIpServerDependencies);
+
+        // 2. Dynamic broadcast update with external gateway (with default route)
+        final Inet4Address gateway = (Inet4Address) InetAddress.getByName("192.168.49.1");
+        sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME, gateway);
+        verify(mIpServerDependencies, timeout(NETWORK_AGENT_VERIFY_TIMEOUT_MS).times(1))
+                .makeNetworkAgent(any(), any(), anyString(), anyInt(), lpCaptor.capture());
+        assertTrue(lpCaptor.getValue().hasIpv4DefaultRoute());
+        reset(mIpServerDependencies);
+
+        // 3. Dynamic broadcast update unsetting external gateway (no default route)
+        sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME, null);
+        verify(mIpServerDependencies, timeout(NETWORK_AGENT_VERIFY_TIMEOUT_MS).times(1))
+                .makeNetworkAgent(any(), any(), anyString(), anyInt(), lpCaptor.capture());
+        assertFalse(lpCaptor.getValue().hasIpv4DefaultRoute());
     }
 
     private void workingWifiP2pGroupClient(
@@ -4187,7 +4242,7 @@ public class TetheringTest {
                     && assertContainsFlag(cfg.flags, INetd.IF_STATE_UP)));
         }
         verify(mNetd).tetherInterfaceAdd(TEST_BT_IFNAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
             verifyNeverNetworkAddRoute();
         } else {
@@ -4196,7 +4251,7 @@ public class TetheringTest {
         }
         verify(mNetd).ipfwdEnableForwarding(TETHERING_NAME);
         verify(mNetd).tetherStartWithConfiguration(any());
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verifyNeverNetworkAddRoute();
         } else {
             verifyNetworkAddRoute(TEST_BT_IFNAME, 2);
@@ -4217,28 +4272,17 @@ public class TetheringTest {
         verify(mNetd, never()).networkAddRouteParcel(anyInt(), any());
     }
 
-    private boolean useRouteParcelIpcs() {
-        return  SdkUtil.isAtLeast25Q4()
-                || mFeatureFlags.getOrDefault(USE_ROUTE_PARCEL_IPCS, true);
-    }
-
     private void verifyNetworkAddRoute(String ifName, int times)
             throws Exception {
-        if (useRouteParcelIpcs()) {
-            verify(mNetd, times(times))
-                    .networkAddRouteParcel(eq(INetd.LOCAL_NET_ID),
-                    argThat((parcel) -> ifName.equals(parcel.ifName)));
-        } else {
-            verify(mNetd, times(times))
-                    .networkAddRoute(eq(INetd.LOCAL_NET_ID), eq(ifName),
-                    anyString(), anyString());
-        }
+        verify(mNetd, times(times))
+                .networkAddRouteParcel(eq(INetd.LOCAL_NET_ID),
+                argThat((parcel) -> ifName.equals(parcel.ifName)));
     }
 
     private void verifyNetdCommandForBtTearDown() throws Exception {
         verify(mNetd).tetherApplyDnsInterfaces();
         verify(mNetd).tetherInterfaceRemove(TEST_BT_IFNAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
         } else {
             verify(mNetd).networkRemoveInterface(INetd.LOCAL_NET_ID, TEST_BT_IFNAME);
@@ -4507,7 +4551,7 @@ public class TetheringTest {
         initTetheringOnTestThread();
         // Enable wifi P2P.
         sendWifiP2pConnectionChanged(true, true, TEST_P2P_IFNAME);
-        verifyInterfaceServingModeStarted(TEST_P2P_IFNAME, false);
+        verifyInterfaceServingModeStarted(TEST_P2P_IFNAME, isUsingLocalNetworkAgents());
         verifyTetheringBroadcast(TEST_P2P_IFNAME, EXTRA_AVAILABLE_TETHER);
         verifyTetheringBroadcast(TEST_P2P_IFNAME, EXTRA_ACTIVE_LOCAL_ONLY);
         verify(mUpstreamNetworkMonitor).startObserveUpstreamNetworks();
@@ -4550,5 +4594,39 @@ public class TetheringTest {
         assertContains(Arrays.asList(mTethering.getTetheredIfaces()), TEST_VIRT_IFNAME);
         mTethering.stopTethering(TETHERING_VIRTUAL);
         mLooper.dispatchAll();
+    }
+
+    @Test
+    public void testTeardownRace_downstreamFirst() throws Exception {
+        initTetheringOnTestThread();
+        sendWifiApStateChanged(WIFI_AP_STATE_ENABLED, TEST_WLAN_IFNAME, IFACE_IP_MODE_LOCAL_ONLY);
+        verifyStartHotspot(true /* isLocalOnly */);
+
+        // Downstream callback tears down hotspot first
+        sendWifiApStateChanged(WIFI_AP_STATE_DISABLED, TEST_WLAN_IFNAME, IFACE_IP_MODE_LOCAL_ONLY);
+        mLooper.dispatchAll();
+        verifyStopHotspot();
+
+        // Netd down event arrives after (no-op, already stopped)
+        mTethering.interfaceRemoved(TEST_WLAN_IFNAME);
+        mLooper.dispatchAll();
+        assertEquals(0, mTethering.getTetheredIfaces().length);
+    }
+
+    @Test
+    public void testTeardownRace_netdDownFirst() throws Exception {
+        initTetheringOnTestThread();
+        sendWifiApStateChanged(WIFI_AP_STATE_ENABLED, TEST_WLAN_IFNAME, IFACE_IP_MODE_LOCAL_ONLY);
+        verifyStartHotspot(true /* isLocalOnly */);
+
+        // Netd down event arrives first before downstream callback
+        mTethering.interfaceRemoved(TEST_WLAN_IFNAME);
+        mLooper.dispatchAll();
+        verifyStopHotspot();
+
+        // Downstream callback arrives after (no-op, already stopped)
+        sendWifiApStateChanged(WIFI_AP_STATE_DISABLED, TEST_WLAN_IFNAME, IFACE_IP_MODE_LOCAL_ONLY);
+        mLooper.dispatchAll();
+        assertEquals(0, mTethering.getTetheredIfaces().length);
     }
 }

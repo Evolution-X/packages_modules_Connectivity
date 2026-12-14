@@ -22,6 +22,37 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
+// Sources in this directory contributing to the BPF source hash.
+// MUST be kept in sync with all source files in this directory.
+filegroup {
+    name: "bpf_progs_sources",
+    srcs: [
+        "Android.bp",
+        "bpf_net_helpers.h",
+        "clat_mark.h",
+        "clatd.c",
+        "clatd.h",
+        "clatd@funcs.c",
+        "dscpPolicy.c",
+        "dscpPolicy.h",
+        "dscpPolicy@funcs.c",
+        "include/bpf_helpers.h",
+        "include/bpf_map_def.h",
+        "include/internal_net_api.h",
+        "netd.c",
+        "netd.h",
+        "netd@funcs.c",
+        "offload.c",
+        "offload.h",
+        "offload@funcs.c",
+        "tcpAccECN.h",
+        "test.c",
+        "test@funcs.c",
+        "verify_btf.py",
+    ],
+    visibility: ["//packages/modules/Connectivity:__subpackages__"],
+}
+
 cc_library_headers {
     name: "bpf_connectivity_headers",
     vendor_available: false,
@@ -58,6 +89,7 @@ cc_library_headers {
         "//packages/modules/Connectivity/tests/native/connectivity_native_test",
         "//packages/modules/Connectivity/tests/native/utilities",
         "//packages/modules/Connectivity/service-t/native/libs/libnetworkstats",
+        "//packages/modules/Connectivity/staticlibs/native/bpfutiljni",
         "//packages/modules/Connectivity/tests/unit/jni",
     ],
 }
@@ -82,27 +114,64 @@ cc_library_headers {
     ],
 }
 
+python_binary_host {
+    name: "verify_btf",
+    srcs: [
+        "verify_btf.py",
+    ],
+}
+
+cc_genrule {
+    name: "bpf_prog_verification",
+    // Not including @funcs version as they are loaded on 6.6.118+ kernel where
+    // there are no known issues that verify_btf.py can verify.
+    srcs: [
+        ":clatd.o",
+        ":dscpPolicy.o",
+        ":netd.o",
+        ":offload.o",
+        ":test.o",
+    ],
+    out: ["bpf_verification_sentinel.h"],
+    tools: [
+        "bpftool",
+        "verify_btf",
+    ],
+    cmd: "$(location verify_btf) $(location bpftool) $(in) && touch $(out)",
+    apex_available: [
+        "com.android.tethering",
+    ],
+}
+
 //
 // bpf kernel programs
 //
 bpf {
     name: "clatd.o",
     srcs: ["clatd.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
+}
+
+bpf {
+    name: "clatd@funcs.o",
+    srcs: ["clatd@funcs.c"],
+    local_include_dirs: ["include"],
+    sub_dir: "mainline",
+    cflags: ["-DBPF_USE_FUNCS"],
 }
 
 bpf {
     name: "dscpPolicy.o",
     srcs: ["dscpPolicy.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
 }
 
 bpf {
     name: "dscpPolicy@funcs.o",
     srcs: ["dscpPolicy@funcs.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
     cflags: ["-DBPF_USE_FUNCS"],
 }
@@ -110,14 +179,14 @@ bpf {
 bpf {
     name: "netd.o",
     srcs: ["netd.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
 }
 
 bpf {
     name: "netd@funcs.o",
     srcs: ["netd@funcs.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
     cflags: ["-DBPF_USE_FUNCS"],
 }
@@ -125,13 +194,29 @@ bpf {
 bpf {
     name: "offload.o",
     srcs: ["offload.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
+}
+
+bpf {
+    name: "offload@funcs.o",
+    srcs: ["offload@funcs.c"],
+    local_include_dirs: ["include"],
+    sub_dir: "mainline",
+    cflags: ["-DBPF_USE_FUNCS"],
 }
 
 bpf {
     name: "test.o",
     srcs: ["test.c"],
-    include_dirs: ["packages/modules/Connectivity/bpf/progs/include"],
+    local_include_dirs: ["include"],
     sub_dir: "mainline",
+}
+
+bpf {
+    name: "test@funcs.o",
+    srcs: ["test@funcs.c"],
+    local_include_dirs: ["include"],
+    sub_dir: "mainline",
+    cflags: ["-DBPF_USE_FUNCS"],
 }

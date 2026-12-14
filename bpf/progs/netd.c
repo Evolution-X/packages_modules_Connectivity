@@ -47,8 +47,13 @@ static const int DROP_UNLESS_DNS = 2;  // internal to our program
 #define TCP_FLAG8_RST 0x04
 
 #define EPERM 1
-#define EINVAL  22
+#define EINVAL 22
+#define ENOSPC 28
 #define EUNATCH 49
+#define EISCONN 106
+#define ETIMEDOUT 110
+#define ECONNREFUSED 111
+#define EINPROGRESS 115
 
 // For maps netd does not need to access
 #define DEFINE_BPF_MAP_NO_NETD_API(the_map, TYPE, TypeOfKey, TypeOfValue, num_entries, minApi) \
@@ -77,22 +82,20 @@ static const int DROP_UNLESS_DNS = 2;  // internal to our program
 DEFINE_BPF_MAP_RO_NETD(configuration_map, ARRAY, uint32_t, uint32_t, CONFIGURATION_MAP_SIZE)
 
 // TODO: consider whether we can merge some of these maps
-// for example it might be possible to merge 2 or 3 of:
-//   uid_counterset_map + uid_owner_map + uid_permission_map
+// for example it might be possible to merge uid_counterset_map + uid_owner_map
 DEFINE_BPF_MAP_NO_NETD(blocked_ports_map, MMAPABLE_ARRAY, int, uint64_t,
                        1024 /* 64K ports -> 1024 u64s */)
 DEFINE_BPF_MAP_RW_NETD(cookie_tag_map, HASH, uint64_t, UidTagValue, 10000)
-DEFINE_BPF_MAP_NO_NETD(uid_counterset_map, HASH, uint32_t, uint8_t, 4000)
+DEFINE_BPF_MAP_NO_NETD(uid_counterset_map, HASH, uint32_t, uint8_t, 1000)
 DEFINE_BPF_MAP_NO_NETD(app_uid_stats_map, HASH, uint32_t, StatsValue, 10000)
 DEFINE_BPF_MAP_RO_NETD(stats_map_A, HASH, StatsKey, StatsValue, STATS_MAP_SIZE)
 DEFINE_BPF_MAP_RO_NETD(stats_map_B, HASH, StatsKey, StatsValue, STATS_MAP_SIZE)
 DEFINE_BPF_MAP_NO_NETD(iface_stats_map, HASH, uint32_t, StatsValue, 1000)
 DEFINE_BPF_MAP_RO_NETD(uid_owner_map, HASH, uint32_t, UidOwnerValue, 20000)
-DEFINE_BPF_MAP_RO_NETD(uid_permission_map, HASH, uint32_t, uint8_t, 6000)
 // Support up to 1152 * 900 = 1,036,800 UIDs
 DEFINE_BPF_MAP_RO_NETD(uid_permission_chunk_map, HASH, uint32_t,
                        UidPermissionChunk, -900)
-DEFINE_BPF_MAP_NO_NETD(ingress_discard_map, HASH, IngressDiscardKey, IngressDiscardValue, 100)
+DEFINE_BPF_MAP_NO_NETD(ingress_discard_map, HASH, IngressDiscardKey, uint32_t, 100)
 
 DEFINE_BPF_MAP_RW_NETD(netd_pid_map, ARRAY, uint32_t, uint32_t, 1)
 DEFINE_BPF_MAP_RW_NETD(lock_array_test_map, ARRAY, uint32_t, bool, 1)
@@ -117,9 +120,6 @@ DEFINE_BPF_MAP_RO_NETD(data_saver_enabled_map, ARRAY, uint32_t, bool, 1)
 
 DEFINE_BPF_MAP_NO_NETD_API(local_net_access_map, LPM_TRIE, LocalNetAccessKey, bool, 1000, 25Q2)
 
-// not preallocated
-DEFINE_BPF_MAP_NO_NETD_API(local_net_blocked_uid_map, HASH, uint32_t, bool, -1000, 25Q2)
-
 // This trie holds exceptions to blocked access listed in local_net_access_map.
 // Although it is a trie, it is only used as a map (all entries use the maximum
 // prefix length). A trie is used because map keys are preallocated, which would
@@ -127,15 +127,12 @@ DEFINE_BPF_MAP_NO_NETD_API(local_net_blocked_uid_map, HASH, uint32_t, bool, -100
 DEFINE_BPF_MAP_NO_NETD_API(local_net_uid_host_allowlist_map, LPM_TRIE,
                            LocalNetUidHostAllowlistKey, bool, 1000, 25Q2)
 
-DEFINE_BPF_MAP_RO_NETD(uid_migration_enabled_map, ARRAY, uint32_t, bool, 1)
 
-DEFINE_BPF_MAP_NO_NETD(permission_propagation_enabled_map, ARRAY, uint32_t, bool, 1)
 // A ring buffer on which note op event of local network access is pushed.
-DEFINE_BPF_RINGBUF_EXT(local_net_note_op_ringbuf, LocalNetNoteOp, 8 * 512,
+DEFINE_BPF_RINGBUF_EXT(local_net_note_op_ringbuf, LocalNetNoteOp, 4 * 1024,
                        AID_ROOT, AID_NET_BW_ACCT, 0060, "net_shared", DEFAULT_BPF_PIN_SUBDIR,
                        25Q2, MAXAPI);
 DEFINE_BPF_MAP_NO_NETD_API(local_net_note_op_cache_map, LRU_HASH, uint32_t, uint32_t, 100, 25Q2)
-DEFINE_BPF_MAP_NO_NETD_API(local_net_note_op_enabled_map, ARRAY, uint32_t, bool, 1, 25Q2)
 
 // A single-element array holding the current generation ID of the local network
 // cache map. Updated by the system. Even IDs represent a stable cache state.
@@ -144,13 +141,22 @@ DEFINE_BPF_MAP_NO_NETD_API(local_net_note_op_enabled_map, ARRAY, uint32_t, bool,
 DEFINE_BPF_MAP_NO_NETD_API(local_net_cache_generation_id_map, ARRAY, uint32_t, uint64_t, 1, 25Q2)
 
 // A ring buffer on which loopback access events are pushed.
-DEFINE_BPF_RINGBUF_EXT(loopback_access_ringbuf, LoopbackAccessEvent, 16 * 512,
+DEFINE_BPF_RINGBUF_EXT(loopback_access_ringbuf, LoopbackAccessEvent, 8 * 1024,
                        AID_ROOT, AID_SYSTEM, 0060, "net_shared", DEFAULT_BPF_PIN_SUBDIR,
-                       25Q4, MAXAPI);
+                       26Q2, MAXAPI);
 DEFINE_BPF_MAP_NO_NETD_API(loopback_access_cache_map, LRU_HASH, LoopbackAccessEvent, uint64_t, 100,
-                           25Q4)
-DEFINE_BPF_MAP_RO_NETD(loopback_access_metrics_enabled_map, ARRAY, uint32_t, bool, 1)
-DEFINE_BPF_MAP_RO_NETD(loopback_checks_enabled_map, ARRAY, uint32_t, bool, 1)
+                           26Q2)
+// Whether to enable USE_LOOPBACK_INTERFACE permission checks for cross-app and
+// cross-profile interactions.
+DEFINE_BPF_MAP_RO_NETD(loopback_permission_enabled_map, ARRAY, uint32_t, bool, 1)
+
+// A ring buffer on which TCP connection timings metrics events are pushed.
+DEFINE_BPF_RINGBUF_EXT(tcp_metrics_ringbuf, TcpConnectEvent, 8 * 1024, AID_ROOT, AID_SYSTEM, 0060,
+                       "net_shared", DEFAULT_BPF_PIN_SUBDIR, 26Q2, MAXAPI);
+
+// A test ring buffer storing ints, used in TetheringPrivilegedTests.
+DEFINE_BPF_RINGBUF_EXT(test_ringbuf, int, 4 * 1024, AID_ROOT, AID_NETWORK_STACK, 0060, "net_shared",
+                       DEFAULT_BPF_PIN_SUBDIR, 26Q2, MAXAPI);
 
 // iptables xt_bpf programs need to be usable by both netd and netutils_wrappers
 // selinux contexts, because even non-xt_bpf iptables mutations are implemented as
@@ -180,15 +186,194 @@ DEFINE_BPF_MAP_RO_NETD(loopback_checks_enabled_map, ARRAY, uint32_t, bool, 1)
     DEFINE_BPF_PROG_EXT(TYPE, NAME, AID_ROOT, AID_NET_ADMIN, 4_9, INF, MINAPI, MAXAPI, MANDATORY, \
                         "net_shared", DEFAULT_BPF_PIN_SUBDIR)
 
+function bool isnt_root_netns(const void* const ctx, const struct kver_uint kver) {
+    return KVER_IS_AT_LEAST(kver, 5, 10) && bpf_get_netns_cookie(ctx) != bpf_get_netns_cookie(NULL);
+}
+
 // tcpAccECN maps/programs need to load only on Android 26Q2+
 #undef NETBPFLOAD_MINAPI_VER
+// We must also update PROG_USEFUL_MINAPI_MINAPI to match the new MINAPI.
+// Otherwise, the static evaluation of PROG_USEFUL_MINAPI_MINAPI from when
+// bpf_helpers.h was first included will incorrectly lock the stripping logic.
+#undef PROG_USEFUL_MINAPI_MINAPI
 #define NETBPFLOAD_MINAPI_VER NETBPFLOAD_26Q2_VER
+#define PROG_USEFUL_MINAPI_MINAPI 0
 
 #include "tcpAccECN.h"
 
+function void emit_tcp_connect_event(struct bpf_sock *sk, SkStorageValue *sks, int16_t error) {
+    TcpConnectEvent *event = bpf_tcp_metrics_ringbuf_reserve();
+    if (!event) return;
+
+    event->uid = sks->uid;
+    event->latencyMs = sks->tcp_connect_duration_ns / 1000000ULL;
+    event->fwmark = sk->mark;
+    event->port = ntohs(sk->dst_port);
+    event->error = error;
+    if (sk->family == AF_INET6) {
+        __builtin_memcpy(&event->daddr, sk->dst_ip6, sizeof(sk->dst_ip6));
+    } else {
+        event->daddr.s6_addr32[0] = 0;
+        event->daddr.s6_addr32[1] = 0;
+        event->daddr.s6_addr32[2] = htonl(0x0000ffff);
+        event->daddr.s6_addr32[3] = sk->dst_ip4;
+    }
+    bpf_tcp_metrics_ringbuf_submit(event);
+}
+
+// Initialize socket storage on incoming TCP connections.
+// Runs just after the socket is cloned by sk_clone.
+// The lock on the new socket is continuously held from when the clone is created to after
+// the BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB runs in tcp_child_process.
+procedure void do_sockops_cloned_tcp_sk_storage_init(struct bpf_sock_ops *skops) {
+    if (skops->op != BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB) return;
+
+    struct bpf_sock *sk = skops->sk;
+    if (!sk) return;
+
+    // Only initialize once - due to the map being created with BPF_F_CLONE this lookup is
+    // expected to succeed and sks is expected to be non-NULL here.
+    SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
+    if (sks) {
+        // All the information from the listening socket is carried over by virtue of BPF_F_CLONE,
+        // including caches (which must be wiped), and the cookie, which must be (re)set here.
+        __builtin_memset(sks, 0, offsetof(SkStorageValue, cookie));
+        sks->cookie = bpf_get_sock_ops_cookie(skops);
+        return;
+    }
+
+    // Socket storage should have been cloned here, but there is no socket storage.
+    // Presumably the clone failed due to ENOMEM.
+    // Attempt to initialize it afresh - at least the cookie will be correct.
+    // TODO: should this code just leave the socket with no storage instead?
+    // (it's not clear if this has any chance of succeeding if the in-kernel clone failed)
+
+    sks = bpf_sk_storage_get(sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+    // sks is expected to be non-NULL here, but if the kernel cannot allocate memory,
+    // then the socket will never have socket storage, because
+    // BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB only runs once.
+    if (!sks) return;
+
+    sks->cookie = bpf_get_sock_ops_cookie(skops);
+    sks->l4s.enabled = (sk->type == SOCK_STREAM && sk->protocol == IPPROTO_TCP);
+}
+
+procedure void do_sockops_tcp_metrics(struct bpf_sock_ops *skops) {
+    struct bpf_sock *sk = skops->sk;
+    if (!sk) return;
+    SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
+    if (!sks) return;
+    switch (skops->op) {
+        case BPF_SOCK_OPS_TCP_CONNECT_CB:
+            sks->tcp_syn_sent_timestamp_ns = bpf_ktime_get_boot_ns();
+            sks->tcp_connect_duration_ns = 0;
+            bpf_sock_ops_cb_flags_set(
+                skops,
+                skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG
+            );
+            break;
+        case BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB:
+        case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
+            if (sks->tcp_syn_sent_timestamp_ns && !sks->tcp_connect_duration_ns) {
+                sks->tcp_connect_duration_ns =
+                    bpf_ktime_get_boot_ns() - sks->tcp_syn_sent_timestamp_ns;
+                emit_tcp_connect_event(sk, sks, 0);
+            }
+            break;
+        case BPF_SOCK_OPS_STATE_CB: {
+            uint32_t old_state = skops->args[0];
+            uint32_t new_state = skops->args[1];
+
+            if ((old_state == BPF_TCP_SYN_SENT || old_state == BPF_TCP_SYN_RECV) &&
+                new_state == BPF_TCP_CLOSE) {
+                if (sks->tcp_syn_sent_timestamp_ns && !sks->tcp_connect_duration_ns) {
+                    sks->tcp_connect_duration_ns =
+                        bpf_ktime_get_boot_ns() - sks->tcp_syn_sent_timestamp_ns;
+                    int16_t err;
+                    if (skops->segs_in > 0) {
+                        // One or more TCP segments were received, yet the connection is not
+                        // established.
+                        // Assume that the segment was a RST, though technically they could be
+                        // out-of window segments that were dropped.
+                        err = ECONNREFUSED;
+                    } else if (skops->total_retrans > 0) {
+                        // ETIMEDOUT can only occur if total_retrans is > 0.
+                        // - If the app-specified send timeout fires before the connection
+                        //   completes, connect immediately returns EINPROGRESS, but the
+                        //   connection is not yet closed
+                        // - The system TCP timeout is always high enough that there will be
+                        //   a retransmit.
+                        err = ETIMEDOUT;
+                    } else {
+                        // For backwards compatibility with legacy TCP connection logging code.
+                        err = EINPROGRESS;
+                    }
+                    emit_tcp_connect_event(sk, sks, err);
+                }
+            }
+            break;
+        }
+    }
+}
+
+DEFINE_BPF_PROG_KVER_RANGE(sockops, prog, AID_SYSTEM, 5_15, 6_1)
+(struct bpf_sock_ops *skops) {
+    if (isnt_root_netns(skops, KVER_5_15)) return 1;
+    do_sockops_cloned_tcp_sk_storage_init(skops);
+    do_sockops_tcp_metrics(skops);
+    return 1;
+}
+
+DEFINE_BPF_PROG_KVER_RANGE(sockops, prog, AID_SYSTEM, 6_1, 7_3)
+(struct bpf_sock_ops *skops) {
+    if (isnt_root_netns(skops, KVER_6_1)) return 1;
+    do_sockops_cloned_tcp_sk_storage_init(skops);
+    do_sockops_accecn(skops);
+    do_sockops_tcp_metrics(skops);
+    return 1;
+}
+
+DEFINE_BPF_PROG_KVER(sockops, prog, AID_SYSTEM, 7_3)
+(struct bpf_sock_ops *skops) {
+    if (isnt_root_netns(skops, KVER_7_3)) return 1;
+    do_sockops_cloned_tcp_sk_storage_init(skops);
+    do_sockops_tcp_metrics(skops);
+    return 1;
+}
+
 // reset back to T+ minimum for the rest of the file
 #undef NETBPFLOAD_MINAPI_VER
+// Reset PROG_USEFUL_MINAPI_MINAPI to its original value for T+.
+#undef PROG_USEFUL_MINAPI_MINAPI
 #define NETBPFLOAD_MINAPI_VER NETBPFLOAD_T_VER
+#define PROG_USEFUL_MINAPI_MINAPI 1
+
+// both of these return 0 on success or -EFAULT on failure (and zero out the buffer)
+function long bpf_skb_load_bytes_net(const struct __sk_buff* const skb,
+                                     const int L3_off,
+                                     void* const to,
+                                     const int len,
+                                     const struct kver_uint kver) {
+    // 'kver' (here and throughout) is the compile time guaranteed minimum kernel version,
+    // ie. we're building (a version of) the bpf program for kver (or newer!) kernels.
+    //
+    // 4.19+ kernels support the 'bpf_skb_load_bytes_relative()' bpf helper function,
+    // so we can use it.  On pre-4.19 kernels we cannot use the relative load helper,
+    // and thus will simply get things wrong if there's any L2 (ethernet) header in the skb.
+    //
+    // Luckily, for cellular traffic, there likely isn't any, as cell is usually 'rawip'.
+    //
+    // However, this does mean that wifi (and ethernet) on 4.14 is basically a lost cause:
+    // we'll be making decisions based on the *wrong* bytes (fetched from the wrong offset),
+    // because the 'L3_off' passed to bpf_skb_load_bytes() should be increased by l2_header_size,
+    // which for ethernet is 14 and not 0 like it is for rawip.
+    //
+    // For similar reasons this will fail with non-offloaded VLAN tags on < 4.19 kernels,
+    // since those extend the ethernet header from 14 to 18 bytes.
+    return KVER_IS_AT_LEAST(kver, 4, 19)
+        ? bpf_skb_load_bytes_relative(skb, L3_off, to, len, BPF_HDR_START_NET)
+        : bpf_skb_load_bytes(skb, L3_off, to, len);
+}
 
 /*
  * Note: this blindly assumes an MTU of 1500, and that packets > MTU are always TCP,
@@ -222,6 +407,7 @@ DEFINE_BPF_MAP_RO_NETD(loopback_checks_enabled_map, ARRAY, uint32_t, bool, 1)
                                          const TypeOfKey* const key,                             \
                                          const struct egress_bool egress,                        \
                                          const struct kver_uint kver,                            \
+                                         const struct fullsock_bool fullsock,                    \
                                          const struct undo_bool undo) {                          \
         StatsValue* value = bpf_##the_stats_map##_lookup_elem(key);                              \
         if (!value) {                                                                            \
@@ -238,7 +424,8 @@ DEFINE_BPF_MAP_RO_NETD(loopback_checks_enabled_map, ARRAY, uint32_t, bool, 1)
             if ((!is5_4 && bytes > mtu) || (is5_4 && gso_segs > 1)) {                            \
                 const bool is_ipv6 = (skb->protocol == htons(ETH_P_IPV6));                       \
                 const int ip_overhead = is_ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr); \
-                struct bpf_sock * const sk = is5_4 && skb->sk ? bpf_sk_fullsock(skb->sk) : NULL; \
+                const bool has_fullsock = fullsock.fullsock && is5_4 && skb->sk;                 \
+                struct bpf_sock * const sk = has_fullsock ? bpf_sk_fullsock(skb->sk) : NULL;     \
                 const bool is_tcp_or_unknown = !sk || sk->protocol == IPPROTO_TCP;               \
                 const int tcphdr_size = sizeof(struct tcphdr);                                   \
                 const int udphdr_size = sizeof(struct udphdr);                                   \
@@ -268,33 +455,6 @@ DEFINE_UPDATE_STATS(iface_stats_map, uint32_t)
 DEFINE_UPDATE_STATS(stats_map_A, StatsKey)
 DEFINE_UPDATE_STATS(stats_map_B, StatsKey)
 
-// both of these return 0 on success or -EFAULT on failure (and zero out the buffer)
-function long bpf_skb_load_bytes_net(const struct __sk_buff* const skb,
-                                     const int L3_off,
-                                     void* const to,
-                                     const int len,
-                                     const struct kver_uint kver) {
-    // 'kver' (here and throughout) is the compile time guaranteed minimum kernel version,
-    // ie. we're building (a version of) the bpf program for kver (or newer!) kernels.
-    //
-    // 4.19+ kernels support the 'bpf_skb_load_bytes_relative()' bpf helper function,
-    // so we can use it.  On pre-4.19 kernels we cannot use the relative load helper,
-    // and thus will simply get things wrong if there's any L2 (ethernet) header in the skb.
-    //
-    // Luckily, for cellular traffic, there likely isn't any, as cell is usually 'rawip'.
-    //
-    // However, this does mean that wifi (and ethernet) on 4.14 is basically a lost cause:
-    // we'll be making decisions based on the *wrong* bytes (fetched from the wrong offset),
-    // because the 'L3_off' passed to bpf_skb_load_bytes() should be increased by l2_header_size,
-    // which for ethernet is 14 and not 0 like it is for rawip.
-    //
-    // For similar reasons this will fail with non-offloaded VLAN tags on < 4.19 kernels,
-    // since those extend the ethernet header from 14 to 18 bytes.
-    return KVER_IS_AT_LEAST(kver, 4, 19)
-        ? bpf_skb_load_bytes_relative(skb, L3_off, to, len, BPF_HDR_START_NET)
-        : bpf_skb_load_bytes(skb, L3_off, to, len);
-}
-
 // False iff arguments are found with longest prefix match lookup and
 // disallowed, and the allowlist does not contain an exception for the uid/host
 // on the interface.
@@ -314,13 +474,12 @@ function bool is_local_net_access_allowed(const LocalNetAccessKey *query_key, co
     return v && *v;
 }
 
-function bool is_local_net_access_allowed_cached(struct __sk_buff *skb,
+function bool is_local_net_access_allowed_cached(SkStorageValue *sks,
                                                  const uint32_t uid,
                                                  const uint32_t if_index,
                                                  const struct in6_addr *remote_ip6,
                                                  const uint16_t protocol,
-                                                 const __be16 remote_port,
-                                                 const struct kver_uint kver) {
+                                                 const __be16 remote_port) {
     LocalNetAccessKey query_key = {
         .lpm_bitlen = 8 * (sizeof(if_index) + sizeof(*remote_ip6) + sizeof(protocol)
                            + sizeof(remote_port)),
@@ -330,16 +489,7 @@ function bool is_local_net_access_allowed_cached(struct __sk_buff *skb,
         .remote_port = remote_port
     };
 
-    // Caching is enabled on kernel 5.10 and later, which supports BPF socket storage.
-    if (!KVER_IS_AT_LEAST(kver, 5, 10)) {
-        return is_local_net_access_allowed(&query_key, uid);
-    }
-
-    struct bpf_sock* sk = skb->sk;
-    if (!sk) return is_local_net_access_allowed(&query_key, uid);
-    SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
     if (!sks) return is_local_net_access_allowed(&query_key, uid);
-
     if (sks->lnp_cache.is_connected_tcp) return true;
 
     uint32_t zero = 0;
@@ -376,72 +526,42 @@ function uint8_t get_chunk_permissions(const uint32_t uid) {
 
 #define NS_PER_MINUTE (60ULL * 1000ULL * 1000ULL * 1000ULL)
 
-function bool is_local_network_access_blocked(const uint32_t uid) {
-    uint32_t mapKey = 0;
-    bool *permissionPropagationEnabled =
-        bpf_permission_propagation_enabled_map_lookup_elem(&mapKey);
-    if (permissionPropagationEnabled && *permissionPropagationEnabled) {
-        if (is_system_or_root(uid)) return false;
-        if (get_chunk_permissions(uid) & PERMISSION_BIT_ACCESS_LOCAL_NETWORK)
-            return false;
-    } else {
-        // Continue exempting system UIDs for the old map. This branch will be
-        // deprecated soon.
-        if (is_system_uid(uid)) return false;
-
-        // Uid that is not in the blocked uid map has access to restricted local network
-        bool* block_local_net = bpf_local_net_blocked_uid_map_lookup_elem(&uid);
-        if (!block_local_net) return false; // uid not found in map
-        if (!*block_local_net) return false; // lookup returned 'bool false'
-    }
-    return true;
-}
-
 function bool should_block_local_network_packets(const SkbIpPacketData *const packet,
                                                  struct __sk_buff *skb,
                                                  const uint32_t uid,
                                                  const uint32_t if_index,
-                                                 const struct egress_bool egress,
-                                                 const struct kver_uint kver) {
-    bool reportLocalAccess = false;
-    if (KVER_IS_AT_LEAST(kver, 5, 10)) {
-        uint32_t key = 0;
-        bool *noteOpEnabled = bpf_local_net_note_op_enabled_map_lookup_elem(&key);
-        reportLocalAccess = noteOpEnabled && *noteOpEnabled;
-    }
-    bool isAllowed;
+                                                 const struct egress_bool egress) {
+    SkStorageValue *sks = NULL;
+    struct bpf_sock *sk = skb->sk;
+    if (sk) sks = bpf_sk_storage_get(sk, 0, 0);
     const struct in6_addr *remote_ip6 =
         egress.egress ? &packet->daddr : &packet->saddr;
     const __be16 remote_port = egress.egress ? packet->dport : packet->sport;
-    if (reportLocalAccess) {
-        isAllowed = is_local_net_access_allowed_cached(skb, uid, if_index, remote_ip6,
-                                                       packet->ip_proto, remote_port, kver);
-        // Currently, generate events for all local network access, regardless of the UID's
-        // permission status.
-        // This is to identify all UIDs that are accessing the local network.
-        if (!isAllowed) {
-            // Cache to report only once per minute per UID.
-            uint32_t* lastReportMinutes = bpf_local_net_note_op_cache_map_lookup_elem(&uid);
-            uint32_t bootMinutes = (uint32_t) (bpf_ktime_get_boot_ns() / NS_PER_MINUTE);
-            if (!lastReportMinutes || *lastReportMinutes < bootMinutes) {
-                LocalNetNoteOp *noteOp = bpf_local_net_note_op_ringbuf_reserve();
-                if (noteOp != NULL) {
-                    noteOp->uid = uid;
-                    bpf_local_net_note_op_ringbuf_submit(noteOp);
-                    bpf_local_net_note_op_cache_map_update_elem(&uid, &bootMinutes, BPF_ANY);
-                }
+    bool isAllowed = is_local_net_access_allowed_cached(sks, uid, if_index, remote_ip6,
+                                                        packet->ip_proto, remote_port);
+
+    // Currently, generate events for all local network access, regardless of the UID's
+    // permission status. This is to identify all UIDs that are accessing the local network.
+    if (!isAllowed) {
+        // Cache to report only once per minute per UID.
+        uint32_t* lastReportMinutes = bpf_local_net_note_op_cache_map_lookup_elem(&uid);
+        uint32_t bootMinutes = (uint32_t) (bpf_ktime_get_boot_ns() / NS_PER_MINUTE);
+        if (!lastReportMinutes || *lastReportMinutes < bootMinutes) {
+            LocalNetNoteOp *noteOp = bpf_local_net_note_op_ringbuf_reserve();
+            if (noteOp != NULL) {
+                noteOp->uid = uid;
+                if (sks) noteOp->pid = sks->tgid;
+                bpf_local_net_note_op_ringbuf_submit(noteOp);
+                bpf_local_net_note_op_cache_map_update_elem(&uid, &bootMinutes, BPF_ANY);
             }
         }
     }
 
-    if (!is_local_network_access_blocked(uid)) {
-        return false;
+    if (is_system_or_root(uid)) return false; // allow
+    if (get_chunk_permissions(uid) & PERMISSION_BIT_ACCESS_LOCAL_NETWORK) {
+        return false; // allow
     }
 
-    if (!reportLocalAccess) {
-        isAllowed = is_local_net_access_allowed_cached(skb, uid, if_index, remote_ip6,
-                                                       packet->ip_proto, remote_port, kver);
-    }
     return !isAllowed;
 }
 
@@ -476,47 +596,69 @@ function void add_loopback_access_event(const uint32_t src_uid,
     bpf_loopback_access_ringbuf_submit(event);
 }
 
-function bool loopback_metrics_enabled() {
+function bool is_loopback_permission_enabled() {
     const uint32_t zero = 0;
-    bool *enabled = bpf_loopback_access_metrics_enabled_map_lookup_elem(&zero);
+    bool *enabled = bpf_loopback_permission_enabled_map_lookup_elem(&zero);
     return enabled && *enabled;
 }
 
-function bool loopback_checks_enabled() {
-    const uint32_t zero = 0;
-    bool *enabled = bpf_loopback_checks_enabled_map_lookup_elem(&zero);
-    return enabled && *enabled;
+function bool can_force_loopback(const uint32_t permissions, bool is_cross_profile) {
+    if (is_cross_profile) {
+        return (permissions & PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE) &&
+               (permissions & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL);
+    }
+    return (permissions & PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE);
 }
 
-function bool can_force_loopback(const uint32_t permissions) {
-    return (permissions & PERMISSION_BIT_FORCE_USE_LOOPBACK_INTERFACE)
-        && (permissions & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL);
+function bool is_cross_profile_allowed(const uint32_t sender_uid, const uint32_t receiver_uid,
+                                       const uint32_t sender_perms) {
+    // Cross-profile checks are only performed on the sender to keep parity with how these
+    // permissions are enforced in the rest of the platform.
+    bool same_app_id = sender_uid % AID_USER_OFFSET == receiver_uid % AID_USER_OFFSET;
+    if (same_app_id) {
+        return (sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES) ||
+               (sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL);
+    } else {
+        return sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL;
+    }
+}
+
+function bool has_loopback_permission(const uint32_t uid, const uint32_t perms) {
+    // Root and system UIDs are exempted from permission checks
+    return is_system_or_root(uid) || (perms & PERMISSION_BIT_USE_LOOPBACK_INTERFACE);
 }
 
 function bool uids_have_loopback_permissions(const uint32_t sender_uid,
                                              const uint32_t receiver_uid) {
-    // TODO: be more specific about which system uids we should exempt
-    if (is_system_uid(sender_uid) || is_system_uid(receiver_uid)) return true;
-
-    bool same_profile =
-        sender_uid / AID_USER_OFFSET == receiver_uid / AID_USER_OFFSET;
-    if (same_profile) return true;
-
     uint32_t sender_perms = get_chunk_permissions(sender_uid);
     uint32_t receiver_perms = get_chunk_permissions(receiver_uid);
-    if (can_force_loopback(sender_perms)
-        || can_force_loopback(receiver_perms)) return true;
 
-    // TODO: check loopback interface permissions for both sender and receiver
-    bool same_app_id =
-        sender_uid % AID_USER_OFFSET == receiver_uid % AID_USER_OFFSET;
-    if (same_app_id) {
-        return
-            (sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES) ||
-            (sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL);
-    } else {
-        return sender_perms & PERMISSION_BIT_INTERACT_ACROSS_USERS_FULL;
+    bool is_cross_profile = sender_uid / AID_USER_OFFSET != receiver_uid / AID_USER_OFFSET;
+    if (can_force_loopback(sender_perms, is_cross_profile) ||
+        can_force_loopback(receiver_perms, is_cross_profile)) {
+        return true;
     }
+
+    // Permission checks for USE_LOOPBACK_INTERFACE are enabled in 27Q2.
+    if (is_loopback_permission_enabled()) {
+        if (!has_loopback_permission(sender_uid, sender_perms) ||
+            !has_loopback_permission(receiver_uid, receiver_perms)) {
+            return false;
+        }
+        if (is_cross_profile) {
+            if (is_system_or_root(sender_uid)) return true;
+            return is_cross_profile_allowed(sender_uid, receiver_uid, sender_perms);
+        }
+        return true;
+    }
+
+    // Cross profile checks were enabled in 26Q2. Prior to the loopback permission
+    // introduced in 27Q2, all system UIDs were exempted from loopback checks.
+    if (is_cross_profile) {
+        if (is_system_uid(sender_uid) || is_system_uid(receiver_uid)) return true;
+        return is_cross_profile_allowed(sender_uid, receiver_uid, sender_perms);
+    }
+    return true;
 }
 
 function bool parse_skb(SkbIpPacketData *const packet,
@@ -602,11 +744,8 @@ function bool parse_skb(SkbIpPacketData *const packet,
     return true;
 }
 
-procedure bool should_block_loopback_access(const SkbIpPacketData *const packet_data,
-                                            struct __sk_buff *const skb,
-                                            const uint32_t sender_uid,
-                                            const bool checks_enabled,
-                                            const bool metrics_enabled) {
+function struct bpf_sock *lookup_local_socket(struct __sk_buff *const skb,
+                                           const SkbIpPacketData *const packet_data) {
     struct bpf_sock_tuple sock_tuple = {};
     uint32_t tuple_size;
 
@@ -626,19 +765,21 @@ procedure bool should_block_loopback_access(const SkbIpPacketData *const packet_
         sock_tuple.ipv6.dport = packet_data->dport;
         tuple_size = sizeof(sock_tuple.ipv6);
     } else {
-        return false;
+        return NULL;
     }
 
-    struct bpf_sock *local_sk;
     if (packet_data->ip_proto == IPPROTO_TCP) {
-        local_sk = bpf_sk_lookup_tcp(skb, &sock_tuple, tuple_size,
-                                     BPF_F_CURRENT_NETNS, 0);
+        return bpf_sk_lookup_tcp(skb, &sock_tuple, tuple_size, BPF_F_CURRENT_NETNS, 0);
     } else if (packet_data->ip_proto == IPPROTO_UDP) {
-        local_sk = bpf_sk_lookup_udp(skb, &sock_tuple, tuple_size,
-                                     BPF_F_CURRENT_NETNS, 0);
-    } else {
-        return false;
+        return bpf_sk_lookup_udp(skb, &sock_tuple, tuple_size, BPF_F_CURRENT_NETNS, 0);
     }
+    return NULL;
+}
+
+procedure bool should_block_loopback_access(const SkbIpPacketData *const packet_data,
+                                            struct __sk_buff *const skb,
+                                            const uint32_t sender_uid) {
+    struct bpf_sock *local_sk = lookup_local_socket(skb, packet_data);
     if (!local_sk) return false;
 
     SkStorageValue *sks = bpf_sk_storage_get(local_sk, 0, 0);
@@ -650,38 +791,25 @@ procedure bool should_block_loopback_access(const SkbIpPacketData *const packet_
     // themselves.
     if (sender_uid == receiver_uid) return false;
 
-    bool allowed = true;
-    if (checks_enabled) {
-        allowed = uids_have_loopback_permissions(sender_uid, receiver_uid);
-    }
-    if (metrics_enabled) {
-        add_loopback_access_event(
-                sender_uid, receiver_uid,
-                allowed ? LOOPBACK_ACCESS_ALLOWED : LOOPBACK_ACCESS_BLOCKED);
-    }
+    bool allowed = uids_have_loopback_permissions(sender_uid, receiver_uid);
+    add_loopback_access_event(sender_uid, receiver_uid,
+                              allowed ? LOOPBACK_ACCESS_ALLOWED : LOOPBACK_ACCESS_BLOCKED);
     return !allowed;
 }
 
 #define LOOPBACK_CACHE_EXPIRATION_NS (10ULL * 1000ULL * 1000ULL) // 10ms
 
 procedure bool should_block_loopback_access_cached(const SkbIpPacketData *const packet_data,
-                                            struct __sk_buff *const skb,
-                                            const uint32_t sender_uid) {
-    bool checks_enabled = loopback_checks_enabled();
-    bool metrics_enabled = loopback_metrics_enabled();
-    if (!checks_enabled && !metrics_enabled) return false;
-
+                                                   struct __sk_buff *const skb,
+                                                   const uint32_t sender_uid) {
     // TCP connections that already passed loopback access check
     if (packet_data->ip_proto == IPPROTO_TCP
         && !(packet_data->tcp_flags & TCP_FLAG8_SYN)) return false;
     // Remaining TCP will only trigger on SYN to avoid redundant lookups for established connections
 
     struct bpf_sock* sk = skb->sk;
-    if (!sk) return should_block_loopback_access(packet_data, skb, sender_uid,
-                                                 checks_enabled, metrics_enabled);
-    SkStorageValue *sks = bpf_sk_storage_get(sk, 0, 0);
-    if (!sks) return should_block_loopback_access(packet_data, skb, sender_uid,
-                                                 checks_enabled, metrics_enabled);
+    SkStorageValue *sks = sk ? bpf_sk_storage_get(sk, 0, 0) : NULL;
+    if (!sks) return should_block_loopback_access(packet_data, skb, sender_uid);
 
     LoopbackCache *lc = &sks->loopback_cache;
     uint64_t current_ns = bpf_ktime_get_boot_ns();
@@ -692,8 +820,7 @@ procedure bool should_block_loopback_access_cached(const SkbIpPacketData *const 
         return lc->result;
     }
 
-    bool result = should_block_loopback_access(packet_data, skb, sender_uid,
-                                               checks_enabled, metrics_enabled);
+    bool result = should_block_loopback_access(packet_data, skb, sender_uid);
 
     if (packet_data->ip_proto == IPPROTO_UDP) {
         lc->cached_at_ns = current_ns;
@@ -709,8 +836,9 @@ function void do_packet_tracing(const struct __sk_buff* const skb,
                                 const struct egress_bool egress,
                                 const uint32_t uid,
                                 const uint32_t tag,
-                                const struct kver_uint kver) {
-    if (!KVER_IS_AT_LEAST(kver, 5, 10)) return;
+                                const struct kver_uint kver,
+                                const struct sdk_level_uint lvl) {
+    if (!KVER_IS_AT_LEAST(kver, 5, 10) || !API_IS_AT_LEAST(lvl, U)) return;
 
     uint32_t mapKey = 0;
     bool* traceConfig = bpf_packet_trace_enabled_map_lookup_elem(&mapKey);
@@ -776,20 +904,19 @@ function bool ingress_should_discard(const SkbIpPacketData* const packet,
     // bpf_skb_load_bytes_net() fails, instead we rely on daddr of '::' and '::ffff:0.0.0.0'
     // never being present in the map itself
 
-    IngressDiscardValue* v = bpf_ingress_discard_map_lookup_elem(&k);
+    uint32_t* v = bpf_ingress_discard_map_lookup_elem(&k);
     if (!v) return false;  // lookup failure -> no protection in place -> allow
     // if (skb->ifindex == 1) return false;  // allow 'lo', but can't happen - see callsite
-    if (skb->ifindex == v->iif[0]) return false;  // allowed interface
-    if (skb->ifindex == v->iif[1]) return false;  // allowed interface
+    if (skb->ifindex == *v) return false;  // allowed interface
     return true;  // disallowed interface
 }
 
-function int bpf_owner_match(const SkbIpPacketData* const packet,
-                             struct __sk_buff* skb,
-                             uint32_t uid,
-                             const struct egress_bool egress,
-                             const struct kver_uint kver,
-                             const struct sdk_level_uint lvl) {
+function long bpf_owner_match(const SkbIpPacketData* const packet,
+                              struct __sk_buff* skb,
+                              uint32_t uid,
+                              const struct egress_bool egress,
+                              const struct kver_uint kver,
+                              __unused const struct sdk_level_uint lvl) {
     if (is_system_uid(uid)) return PASS;
 
     if (skip_owner_match(packet, egress)) return PASS;
@@ -820,10 +947,6 @@ function int bpf_owner_match(const SkbIpPacketData* const packet,
         }
     }
 
-    if (API_IS_AT_LEAST(lvl, 25Q2) && skb->ifindex == 1) {
-        // TODO: sdksandbox localhost restrictions
-    }
-
     return PASS;
 }
 
@@ -832,18 +955,24 @@ function void update_stats_with_config(const uint32_t selectedMap,
                                        const StatsKey* const key,
                                        const struct egress_bool egress,
                                        const struct kver_uint kver,
+                                       const struct fullsock_bool fullsock,
                                        const struct undo_bool undo) {
     if (selectedMap == SELECT_MAP_A) {
-        update_stats_map_A(skb, key, egress, kver, undo);
+        update_stats_map_A(skb, key, egress, kver, fullsock, undo);
     } else {
-        update_stats_map_B(skb, key, egress, kver, undo);
+        update_stats_map_B(skb, key, egress, kver, fullsock, undo);
     }
 }
 
-function int bpf_traffic_account(struct __sk_buff* skb,
-                                 const struct egress_bool egress,
-                                 const struct kver_uint kver,
-                                 const struct sdk_level_uint lvl) {
+function long bpf_traffic_account(struct __sk_buff* skb,
+                                  const struct egress_bool egress,
+                                  const struct kver_uint kver,
+                                  const struct sdk_level_uint lvl) {
+    if (KVER_IS_AT_LEAST3(kver, 6, 12, 75) && isnt_root_netns(skb, kver)) return PASS;
+
+    if (API_IS_AT_LEAST(lvl, 26Q2) && KVER_IS_BETWEEN(6, 1, kver, 7, 3)
+        && !egress.egress) update_accecn_counter(skb);
+
     // sock_uid will be 'overflowuid' if !sk_fullsock(sk_to_full_sk(skb->sk))
     uint32_t sock_uid = bpf_get_socket_uid(skb);
 
@@ -891,17 +1020,17 @@ function int bpf_traffic_account(struct __sk_buff* skb,
         if (match == DROP_UNLESS_DNS) match = DROP;
     }
 
-    if (API_IS_AT_LEAST(lvl, 25Q4) && parsed && (match != DROP) && egress.egress
-        && skb->ifindex == 1) {
+    if (API_IS_AT_LEAST(lvl, 26Q2) && parsed && (match != DROP) && egress.egress &&
+        skb->ifindex == 1) {
         if (should_block_loopback_access_cached(&packet_data, skb, sock_uid)) {
             match = DROP;
         }
     }
 
-    if (API_IS_AT_LEAST(lvl, 25Q2) && parsed && (match != DROP) && !dns) {
+    if (API_IS_AT_LEAST(lvl, 26Q2) && parsed && (match != DROP) && !dns) {
         if (should_block_local_network_packets(&packet_data, skb, sock_uid,
-                                               skb->ifindex, egress, kver)) {
-            if (KVER_IS_AT_LEAST(kver, 5, 10) && skb->sk && egress.egress) {
+                                               skb->ifindex, egress)) {
+            if (skb->sk && egress.egress) {
                 SkStorageValue *sks = bpf_sk_storage_get(skb->sk, 0, 0);
                 if (sks) sks->dropReasons |= DROP_REASON_LNP;
             }
@@ -912,7 +1041,7 @@ function int bpf_traffic_account(struct __sk_buff* skb,
     // If an outbound packet is going to be dropped, we do not count that traffic.
     if (egress.egress && (match == DROP)) {
         uint32_t key = skb->ifindex;
-        update_iface_stats_map(skb, &key, EGRESS, KVER_4_9, UNDO);
+        update_iface_stats_map(skb, &key, EGRESS, KVER_4_9, FULLSOCK, UNDO);
         return DROP;
     }
 
@@ -926,9 +1055,9 @@ function int bpf_traffic_account(struct __sk_buff* skb,
 
     if (!selectedMap) return PASS;  // cannot happen, needed to keep bpf verifier happy
 
-    do_packet_tracing(skb, &packet_data, egress, statsUid, tag, kver);
-    update_stats_with_config(*selectedMap, skb, &key, egress, kver, ACCOUNT);
-    update_app_uid_stats_map(skb, &statsUid, egress, kver, ACCOUNT);
+    do_packet_tracing(skb, &packet_data, egress, statsUid, tag, kver, lvl);
+    update_stats_with_config(*selectedMap, skb, &key, egress, kver, FULLSOCK, ACCOUNT);
+    update_app_uid_stats_map(skb, &statsUid, egress, kver, FULLSOCK, ACCOUNT);
 
     // We've already handled DROP_UNLESS_DNS up above, thus when we reach here the only
     // possible values of match are DROP(0) or PASS(1), however we need to use
@@ -943,8 +1072,10 @@ function int bpf_traffic_account(struct __sk_buff* skb,
 
 // Supported kernel + platform/os version combinations:
 //
-//      | 4.9 | 4.14 | 4.19 | 5.4 | 5.10 | 5.15 | 6.1 | 6.6 | 6.12 | 6.18 |
-// 26Q4 |     |      |      |     |      |  x   |  x  |  x  |  x   |  x   |
+//      | 4.9 | 4.14 | 4.19 | 5.4 | 5.10 | 5.15 | 6.1 | 6.6 | 6.12 | 6.18 | 7.3 |
+// 28Q2 |     |      |      |     |      |      |     |  x  |  x   |  x   |  x  |
+// 27Q2 |     |      |      |     |      |      |  x  |  x  |  x   |  x   |  x  |
+// 26Q3 |     |      |      |     |      |  x   |  x  |  x  |  x   |  x   |
 // 26Q2 |     |      |      |     |  x   |  x   |  x  |  x  |  x   |  x   |
 // 25Q4 |     |      |      |     |  x   |  x   |  x  |  x  |  x   |
 // 25Q2 |     |      |      |  x  |  x   |  x   |  x  |  x  |  x   |
@@ -955,16 +1086,21 @@ function int bpf_traffic_account(struct __sk_buff* skb,
 
 // ----- ingress/stats -----
 
-// Android 26Q2+ 6.18+ (full featured + without tcpAccECN)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_18, INF, 26Q2, MAXAPI)
+// Android 27Q2+ 7.3+ (full featured + without tcpAccECN)
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 27Q2, MAXAPI)
 (struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, INGRESS, KVER_6_18, API(26Q2));
+    return bpf_traffic_account(skb, INGRESS, KVER_7_3, API(27Q2));
+}
+
+// Android 26Q2+ 6.12.75+/6.18 (full featured + tcpAccECN)
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_12_75, 7_3, 26Q2, MAXAPI)
+(struct __sk_buff* skb) {
+    return bpf_traffic_account(skb, INGRESS, KVER_6_12_75, API(26Q2));
 }
 
 // Android 26Q2+ 6.1/6.6/6.12 (full featured + tcpAccECN)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_1, 6_18, 26Q2, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 6_1, 6_12_75, 26Q2, MAXAPI)
 (struct __sk_buff* skb) {
-    update_accecn_counter(skb);
     return bpf_traffic_account(skb, INGRESS, KVER_6_1, API(26Q2));
 }
 
@@ -974,32 +1110,20 @@ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, 6_1, 26Q2, MAXAPI)
     return bpf_traffic_account(skb, INGRESS, KVER_5_10, API(26Q2));
 }
 
-// Android 25Q4/26Q1 (full featured)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, INF, 25Q4, 26Q2)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, INGRESS, KVER_5_10, API(25Q4));
-}
-
-// Android 25Q2/25Q3 5.10+ (localnet protection + tracing)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, INF, 25Q2, 25Q4)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, INGRESS, KVER_5_10, API(25Q2));
-}
-
-// Android 25Q2/25Q3 5.4 (localnet protection)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_4, 5_10, 25Q2, 25Q4)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, INGRESS, KVER_5_4, API(25Q2));
-}
-
-// Android U/V 5.10+ (tracing)
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, INF, U, 25Q2)
+// Android U/V/25Q2/25Q3/25Q4/26Q1 5.10+ (tracing)
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, INF, U, 26Q2)
 (struct __sk_buff* skb) {
     return bpf_traffic_account(skb, INGRESS, KVER_5_10, API(U));
 }
 
-// Android T/U/V/25Q2 5.4 & T 5.10/5.15
-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_4, INF, T, 25Q4)
+// Android T 5.10+
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_10, INF, T, U)
+(struct __sk_buff* skb) {
+    return bpf_traffic_account(skb, INGRESS, KVER_5_10, API(T));
+}
+
+// Android T/U/V/25Q2/25Q3 5.4
+DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_4, 5_10, T, 25Q4)
 (struct __sk_buff* skb) {
     return bpf_traffic_account(skb, INGRESS, KVER_5_4, API(T));
 }
@@ -1007,7 +1131,7 @@ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 5_4, INF, T, 25Q4)
 // Android T/U/V 4.19
 DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 4_19, 5_4, T, 25Q2)
 (struct __sk_buff* skb) {
-return bpf_traffic_account(skb, INGRESS, KVER_4_19, API(T));
+    return bpf_traffic_account(skb, INGRESS, KVER_4_19, API(T));
 }
 
 // Android T 4.9 & T/U 4.14
@@ -1018,8 +1142,14 @@ DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 4_9, 4_19, T, V)
 
 // ----- egress/stats -----
 
-// Android 26Q2+ 6.1+ (full featured)
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 6_1, INF, 26Q2, MAXAPI)
+// Android 26Q2+ 6.12.75+ (full featured)
+DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 6_12_75, INF, 26Q2, MAXAPI)
+(struct __sk_buff* skb) {
+    return bpf_traffic_account(skb, EGRESS, KVER_6_12_75, API(26Q2));
+}
+
+// Android 26Q2+ 6.1/6.6/6.12 (full featured)
+DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 6_1, 6_12_75, 26Q2, MAXAPI)
 (struct __sk_buff* skb) {
     return bpf_traffic_account(skb, EGRESS, KVER_6_1, API(26Q2));
 }
@@ -1030,32 +1160,20 @@ DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, 6_1, 26Q2, MAXAPI)
     return bpf_traffic_account(skb, EGRESS, KVER_5_10, API(26Q2));
 }
 
-// Android 25Q4/26Q1 (full featured)
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, INF, 25Q4, 26Q2)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, EGRESS, KVER_5_10, API(25Q4));
-}
-
-// Android 25Q2/25Q3 5.10+ (localnet protection + tracing)
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, INF, 25Q2, 25Q4)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, EGRESS, KVER_5_10, API(25Q2));
-}
-
-// Android 25Q2/25Q3 5.4 (localnet protection)
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_4, 5_10, 25Q2, 25Q4)
-(struct __sk_buff* skb) {
-    return bpf_traffic_account(skb, EGRESS, KVER_5_4, API(25Q2));
-}
-
-// Android U/V 5.10+ (tracing)
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, INF, U, 25Q2)
+// Android U/V/25Q2/25Q3/25Q4/26Q1 5.10+ (tracing)
+DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, INF, U, 26Q2)
 (struct __sk_buff* skb) {
     return bpf_traffic_account(skb, EGRESS, KVER_5_10, API(U));
 }
 
-// Android T/U/V/25Q2 5.4 & T 5.10/5.15
-DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_4, INF, T, 25Q4)
+// Android T 5.10+
+DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_10, INF, T, U)
+(struct __sk_buff* skb) {
+    return bpf_traffic_account(skb, EGRESS, KVER_5_10, API(T));
+}
+
+// Android T/U/V/25Q2/25Q3 5.4
+DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_4, 5_10, T, 25Q4)
 (struct __sk_buff* skb) {
     return bpf_traffic_account(skb, EGRESS, KVER_5_4, API(T));
 }
@@ -1063,7 +1181,7 @@ DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 5_4, INF, T, 25Q4)
 // Android T/U/V 4.19
 DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 4_19, 5_4, T, 25Q2)
 (struct __sk_buff* skb) {
-return bpf_traffic_account(skb, EGRESS, KVER_4_19, API(T));
+    return bpf_traffic_account(skb, EGRESS, KVER_4_19, API(T));
 }
 
 // Android T 4.9 & T/U 4.14
@@ -1072,11 +1190,9 @@ DEFINE_NETD_BPF_PROG_RANGES(egress, stats, 4_9, 4_19, T, V)
     return bpf_traffic_account(skb, EGRESS, KVER_4_9, API(T));
 }
 
-// -----
+// ----- EGRESS XTBPF -----
 
-// WARNING: Android T's non-updatable netd depends on the name of this program.
-DEFINE_XTBPF_PROG(skfilter, egress_xtbpf)
-(struct __sk_buff* skb) {
+function long egress_xtbpf(struct __sk_buff* skb, const struct kver_uint kver) {
     // Clat daemon does not generate new traffic, all its traffic is accounted for already
     // on the v4-* interfaces (except for the 20 (or 28) extra bytes of IPv6 vs IPv4 overhead,
     // but that can be corrected for later when merging v4-foo stats into interface foo's).
@@ -1089,34 +1205,54 @@ DEFINE_XTBPF_PROG(skfilter, egress_xtbpf)
     }
 
     uint32_t key = skb->ifindex;
-    update_iface_stats_map(skb, &key, EGRESS, KVER_4_9, ACCOUNT);
+    update_iface_stats_map(skb, &key, EGRESS, kver, NOFULLSOCK, ACCOUNT);
     return XTBPF_MATCH;
 }
 
-// WARNING: Android T's non-updatable netd depends on the name of this program.
-DEFINE_XTBPF_PROG(skfilter, ingress_xtbpf)
+// WARNING: Android T+ non-updatable netd depends on the name of this program.
+DEFINE_XTBPF_PROG(skfilter, egress_xtbpf)
 (struct __sk_buff* skb) {
+    return egress_xtbpf(skb, KVER_4_9);
+}
+
+// ----- INGRESS XTBPF -----
+
+function long ingress_xtbpf(struct __sk_buff* skb, const struct kver_uint kver) {
     // Clat daemon traffic is not accounted by virtue of iptables raw prerouting drop rule
     // (in clat_raw_PREROUTING chain), which triggers before this (in bw_raw_PREROUTING chain).
     // It will be accounted for on the v4-* clat interface instead.
     // Keep that in mind when moving this out of iptables xt_bpf and into tc ingress (or xdp).
 
     uint32_t key = skb->ifindex;
-    update_iface_stats_map(skb, &key, INGRESS, KVER_4_9, ACCOUNT);
+    update_iface_stats_map(skb, &key, INGRESS, kver, NOFULLSOCK, ACCOUNT);
     return XTBPF_MATCH;
 }
 
-DEFINE_SYS_BPF_PROG(schedact, ingress_account)
+// WARNING: Android T+ non-updatable netd depends on the name of this program.
+DEFINE_XTBPF_PROG(skfilter, ingress_xtbpf)
 (struct __sk_buff* skb) {
+    return ingress_xtbpf(skb, KVER_4_9);
+}
+
+// ----- INGRESS ACCOUNT -----
+
+function long ingress_account(struct __sk_buff* skb, const struct kver_uint kver) {
     if (is_received_skb(skb)) {
         // Account for ingress traffic before tc drops it.
         uint32_t key = skb->ifindex;
-        update_iface_stats_map(skb, &key, INGRESS, KVER_4_9, ACCOUNT);
+        update_iface_stats_map(skb, &key, INGRESS, kver, FULLSOCK, ACCOUNT);
     }
     return TC_ACT_UNSPEC;
 }
 
-// WARNING: Android T's non-updatable netd depends on the name of this program.
+DEFINE_SYS_BPF_PROG(schedact, ingress_account)
+(struct __sk_buff* skb) {
+    return ingress_account(skb, KVER_4_9);
+}
+
+// ----- ALLOWLIST XTBPF -----
+
+// WARNING: Android T+ non-updatable netd depends on the name of this program.
 DEFINE_XTBPF_PROG(skfilter, allowlist_xtbpf)
 (struct __sk_buff* skb) {
     uint32_t sock_uid = bpf_get_socket_uid(skb);
@@ -1135,7 +1271,9 @@ DEFINE_XTBPF_PROG(skfilter, allowlist_xtbpf)
     return XTBPF_NOMATCH;
 }
 
-// WARNING: Android T's non-updatable netd depends on the name of this program.
+// ----- DENYLIST XTBPF -----
+
+// WARNING: Android T+ non-updatable netd depends on the name of this program.
 DEFINE_XTBPF_PROG(skfilter, denylist_xtbpf)
 (struct __sk_buff* skb) {
     uint32_t sock_uid = bpf_get_socket_uid(skb);
@@ -1145,44 +1283,33 @@ DEFINE_XTBPF_PROG(skfilter, denylist_xtbpf)
     return XTBPF_NOMATCH;
 }
 
-function uint8_t get_app_permissions() {
-    uint64_t gid_uid = bpf_get_current_uid_gid();
-    uint32_t uid = (gid_uid & 0xffffffff);
-    /*
-     * A given app is guaranteed to have the same app ID in all the profiles
-     * in which it is installed, and install permission is granted to app
-     * for all user at install time so we only check the appId part of a
-     * request uid at run time. See UserHandle#isSameApp for detail.
-     */
-    uint32_t appId = uid % AID_USER_OFFSET; // == PER_USER_RANGE == 100000
-    uint8_t *permissions = bpf_uid_permission_map_lookup_elem(&appId);
-    // if UID not in map, then default to just INTERNET permission.
-    return permissions ? *permissions : BPF_PERMISSION_INTERNET;
-}
+// -----
 
-function int inet_socket_create(struct bpf_sock* sk, const struct kver_uint kver) {
+function long inet_socket_create(struct bpf_sock* sk, const struct kver_uint kver) {
+    if (isnt_root_netns(sk, kver)) return BPF_ALLOW;
+
     uint64_t gid_uid = bpf_get_current_uid_gid();
 
     if (KVER_IS_AT_LEAST(kver, 5, 10)) {
         SkStorageValue *sks = bpf_sk_storage_get(sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
         if (sks) {
+            // userspace system call 'getpid()' returns what kernel/ebpf calls 'tgid'
+            // (thread group id), which is stored in the upper 32 bits of
+            // bpf_get_current_pid_tgid. What kernel/ebpf calls 'pid' is stored in the
+            // lower 32 bits, and returned by linux specific system call 'gettid()',
+            uint64_t tgid_pid = bpf_get_current_pid_tgid();
+
             sks->cookie = bpf_get_sk_cookie(sk);
-            sks->uid = gid_uid;
-            sks->gid = (gid_uid >> 32);
+            sks->uid = gid_uid & 0xFFFFFFFF;
+            sks->gid = gid_uid >> 32;
+            sks->pid = tgid_pid & 0xFFFFFFFF;
+            sks->tgid = tgid_pid >> 32;
             sks->l4s.enabled = (sk->type == SOCK_STREAM && sk->protocol == IPPROTO_TCP);
         }
     }
 
-    uint32_t mapKey = 0;
-    bool *uidMigrationEnabled = bpf_uid_migration_enabled_map_lookup_elem(&mapKey);
-    if (uidMigrationEnabled && *uidMigrationEnabled) {
-        uint32_t uid = (gid_uid & 0xffffffff);
-        return (get_chunk_permissions(uid) & PERMISSION_BIT_NO_INTERNET)
-                   ? BPF_DISALLOW
-                   : BPF_ALLOW;
-    } else {
-        return (get_app_permissions() & BPF_PERMISSION_INTERNET) ? BPF_ALLOW : BPF_DISALLOW;
-    }
+    uint32_t uid = gid_uid & 0xFFFFFFFF;
+    return (get_chunk_permissions(uid) & PERMISSION_BIT_NO_INTERNET) ? BPF_DISALLOW : BPF_ALLOW;
 }
 
 DEFINE_NETD_T_BPF_PROG_KVER(cgroupsock, inet_create, 5_10)
@@ -1247,6 +1374,11 @@ function bool is_netd() {
     return tgid == *pid;
 }
 
+function bool is_network_stack_or_root() {
+    uint32_t uid = bpf_get_current_uid_gid();
+    return uid == AID_NETWORK_STACK || uid == AID_ROOT;
+}
+
 function bool is_root_or_shell() {
     uint32_t uid = bpf_get_current_uid_gid();  // low 32 bits is uid
     return (uid == AID_ROOT) || (uid == AID_SHELL);
@@ -1292,7 +1424,9 @@ function bool is_unpriv_port(__u32 protocol, __be16 port) {
 // as a flag, it must be shifted up by 1 (making it == 2) and combined with 'generic' ALLOW (== 1)
 static const int BPF_ALLOW_IGNORING_CAP_NET_BIND = BPF_ALLOW + 2;
 
-function int inet_bind(struct bpf_sock_addr *ctx, const struct kver_uint kver) {
+function long inet_bind(struct bpf_sock_addr *ctx, const struct kver_uint kver) {
+    if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
+
     const bool is5_15 = KVER_IS_AT_LEAST(kver, 5, 15);
     if (block_bind_port(ctx->protocol, ctx->user_port)) return BPF_DISALLOW;
     if (is5_15) {
@@ -1330,11 +1464,13 @@ DEFINE_NETD_T_BPF_PROG_KVER_RANGE(bind6, inet6_bind, 4_19, 5_15)
 
 DEFINE_NETD_BPF_PROG_RANGES(connect4, inet4_connect, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
 DEFINE_NETD_BPF_PROG_RANGES(connect6, inet6_connect, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
@@ -1342,11 +1478,13 @@ DEFINE_NETD_BPF_PROG_RANGES(connect6, inet6_connect, 4_19, INF, V, MAXAPI)
 
 DEFINE_NETD_BPF_PROG_RANGES(recvmsg4, udp4_recvmsg, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
 DEFINE_NETD_BPF_PROG_RANGES(recvmsg6, udp6_recvmsg, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
@@ -1354,35 +1492,43 @@ DEFINE_NETD_BPF_PROG_RANGES(recvmsg6, udp6_recvmsg, 4_19, INF, V, MAXAPI)
 
 DEFINE_NETD_BPF_PROG_RANGES(sendmsg4, udp4_sendmsg, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
 DEFINE_NETD_BPF_PROG_RANGES(sendmsg6, udp6_sendmsg, 4_19, INF, V, MAXAPI)
 (__unused struct bpf_sock_addr *ctx) {
+    // if (isnt_root_netns(ctx, kver)) return BPF_ALLOW;
     return BPF_ALLOW;
 }
 
 // --- GETSOCKOPT HOOK ---
 
-function int inet_getsockopt(struct bpf_sockopt *ctx,
-                             const struct kver_uint kver,
-                             const struct sdk_level_uint lvl) {
-    SkStorageValue *sks = KVER_IS_AT_LEAST(kver, 5, 10) ? bpf_sk_storage_get(ctx->sk, 0, 0) : NULL;
+function long inet_getsockopt(struct bpf_sockopt *ctx,
+                              const struct kver_uint kver,
+                              const struct sdk_level_uint lvl) {
+    // bpf_get_netns_cookie support for CGROUP_SOCKOPT was added in 5.15
+    if (KVER_IS_AT_LEAST(kver, 5, 15) && isnt_root_netns(ctx, kver)) {
+        ctx->optlen = 0;
+        return BPF_ALLOW;
+    }
+
     uint8_t *optval_end = ctx->optval_end;
     uint8_t *optval = ctx->optval;
 
     if (API_IS_AT_LEAST(lvl, 26Q2)
-        && KVER_IS_BETWEEN(6, 1, kver, 6, 18)
+        && KVER_IS_BETWEEN(6, 1, kver, 7, 3)
         && ctx->level == SOL_TCP
         && ctx->optname == TCP_ANDROID_L4S
         && ctx->sk->type == SOCK_STREAM
         && ctx->sk->protocol == IPPROTO_TCP) {
 
-        if (!is_netd()) return bpf_disallow(EPERM);
+        if (!is_netd()) return bpf_disallow_on_61(EPERM);
 
-        if (optval + sizeof(uint8_t) > optval_end) return bpf_disallow(EINVAL);
+        if (optval + sizeof(uint8_t) > optval_end) return bpf_disallow_on_61(EINVAL);
 
-        if (!sks) return bpf_disallow(EUNATCH);
+        SkStorageValue *sks = bpf_sk_storage_get(ctx->sk, 0, 0);
+        if (!sks) return bpf_disallow_on_61(EUNATCH);
 
         *optval = sks->l4s.enabled;
         WRITE_ONCE(ctx->retval, 0);
@@ -1394,9 +1540,10 @@ function int inet_getsockopt(struct bpf_sockopt *ctx,
         && ctx->level == SOL_SOCKET
         && ctx->optname == SO_ANDROID_DROP_REASON) {
 
-        if (optval + sizeof(uint64_t) > optval_end) return bpf_disallow(EINVAL);
+        if (optval + sizeof(uint64_t) > optval_end) return bpf_disallow(EINVAL, kver);
 
-        if (!sks) return bpf_disallow(EUNATCH);
+        SkStorageValue *sks = bpf_sk_storage_get(ctx->sk, 0, 0);
+        if (!sks) return bpf_disallow(EUNATCH, kver);
 
         *(uint64_t *)optval = sks->dropReasons;
         sks->dropReasons = DROP_REASON_NONE;
@@ -1411,22 +1558,27 @@ function int inet_getsockopt(struct bpf_sockopt *ctx,
     return BPF_ALLOW;
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_18, INF, V, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
 (struct bpf_sockopt *ctx) {
-    return inet_getsockopt(ctx, KVER_6_18, API(V));
+    return inet_getsockopt(ctx, KVER_7_3, API(27Q2));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_1, 6_18, 26Q2, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_1, 7_3, 26Q2, MAXAPI)
 (struct bpf_sockopt *ctx) {
     return inet_getsockopt(ctx, KVER_6_1, API(26Q2));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_1, 6_18, V, 26Q2)
+DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_1, 7_3, V, 26Q2)
 (struct bpf_sockopt *ctx) {
     return inet_getsockopt(ctx, KVER_6_1, API(V));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 5_10, 6_1, V, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 5_15, 6_1, V, MAXAPI)
+(struct bpf_sockopt *ctx) {
+    return inet_getsockopt(ctx, KVER_5_15, API(V));
+}
+
+DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 5_10, 5_15, V, MAXAPI)
 (struct bpf_sockopt *ctx) {
     return inet_getsockopt(ctx, KVER_5_10, API(V));
 }
@@ -1438,29 +1590,75 @@ DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 5_4, 5_10, V, MAXAPI)
 
 // --- SETSOCKOPT HOOK ---
 
-function int inet_setsockopt(struct bpf_sockopt *ctx,
-                             const struct kver_uint kver,
-                             const struct sdk_level_uint lvl) {
-    SkStorageValue *sks = KVER_IS_AT_LEAST(kver, 5, 10) ? bpf_sk_storage_get(ctx->sk, 0, 0) : NULL;
+// TCP_ANDROID_L4S currently requires 26Q2+ and kernel 6.1+.
+// It does not do anything on 7.3+ kernels.
+procedure long setsockopt_tcp_android_l4s(struct bpf_sockopt *ctx) {
     uint8_t *optval_end = ctx->optval_end;
     uint8_t *optval = ctx->optval;
 
+    if (!is_netd()) return bpf_disallow_on_61(EPERM);
+
+    if (optval + sizeof(uint8_t) > optval_end) return bpf_disallow_on_61(EINVAL);
+
+    SkStorageValue *sks = bpf_sk_storage_get(ctx->sk, 0, 0);
+    if (!sks) return bpf_disallow_on_61(EUNATCH);
+
+    bool new_l4s = !!*optval;
+
+    // Check for false -> true transition
+    if (!sks->l4s.enabled && new_l4s && ctx->sk->state != BPF_TCP_CLOSE &&
+        ctx->sk->state != BPF_TCP_LISTEN)
+        return bpf_disallow_on_61(EISCONN);
+
+    sks->l4s.enabled = new_l4s;
+    WRITE_ONCE(ctx->optlen, -1);
+    return BPF_ALLOW;
+}
+
+// SO_ANDROID_SUBMIT_RINGBUF_TEST_EVENT requires 26Q2+ and kernel 6.1+.
+procedure long setsockopt_so_android_submit_ringbuf_test_event(struct bpf_sockopt *ctx) {
+    uint8_t *optval_end = ctx->optval_end;
+    uint8_t *optval = ctx->optval;
+
+    // Only allow use in TetheringPrivilegedTests and possibly native tests running as root.
+    if (!is_network_stack_or_root()) return bpf_disallow_on_61(EPERM);
+
+    if (optval + sizeof(int) > optval_end) return bpf_disallow_on_61(EINVAL);
+    if (ctx->optlen != sizeof(int)) return bpf_disallow_on_61(EINVAL);
+
+    int *event = bpf_test_ringbuf_reserve();
+    if (!event) return bpf_disallow_on_61(ENOSPC);
+
+    *event = *(int *)optval;
+    bpf_test_ringbuf_submit(event);
+
+    WRITE_ONCE(ctx->optlen, -1);
+    return BPF_ALLOW;
+}
+
+function long inet_setsockopt(struct bpf_sockopt *ctx,
+                              const struct kver_uint kver,
+                              const struct sdk_level_uint lvl) {
+    // bpf_get_netns_cookie support for CGROUP_SOCKOPT was added in 5.15
+    if (KVER_IS_AT_LEAST(kver, 5, 15) && isnt_root_netns(ctx, kver)) {
+        ctx->optlen = 0;
+        return BPF_ALLOW;
+    }
+
     if (API_IS_AT_LEAST(lvl, 26Q2)
-        && KVER_IS_BETWEEN(6, 1, kver, 6, 18)
+        && KVER_IS_BETWEEN(6, 1, kver, 7, 3)
         && ctx->level == SOL_TCP
         && ctx->optname == TCP_ANDROID_L4S
         && ctx->sk->type == SOCK_STREAM
         && ctx->sk->protocol == IPPROTO_TCP) {
+        return setsockopt_tcp_android_l4s(ctx);
+    }
 
-        if (!is_netd()) return bpf_disallow(EPERM);
-
-        if (optval + sizeof(uint8_t) > optval_end) return bpf_disallow(EINVAL);
-
-        if (!sks) return bpf_disallow(EUNATCH);
-
-        sks->l4s.enabled = !!*optval;
-        WRITE_ONCE(ctx->optlen, -1);
-        return BPF_ALLOW;
+    if (API_IS_AT_LEAST(lvl, 26Q2)
+        && KVER_IS_AT_LEAST(kver, 6, 1)
+        && ctx->level == SOL_SOCKET
+        && ctx->optname == SO_ANDROID_SUBMIT_RINGBUF_TEST_EVENT) {
+        return setsockopt_so_android_submit_ringbuf_test_event(ctx);
     }
 
     // Tell kernel to use/process original buffer provided by userspace.
@@ -1469,22 +1667,27 @@ function int inet_setsockopt(struct bpf_sockopt *ctx,
     return BPF_ALLOW;
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_18, INF, V, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
 (struct bpf_sockopt *ctx) {
-    return inet_setsockopt(ctx, KVER_6_18, API(V));
+    return inet_setsockopt(ctx, KVER_7_3, API(27Q2));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_1, 6_18, 26Q2, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_1, 7_3, 26Q2, MAXAPI)
 (struct bpf_sockopt *ctx) {
     return inet_setsockopt(ctx, KVER_6_1, API(26Q2));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_1, 6_18, V, 26Q2)
+DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_1, 7_3, V, 26Q2)
 (struct bpf_sockopt *ctx) {
     return inet_setsockopt(ctx, KVER_6_1, API(V));
 }
 
-DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 5_10, 6_1, V, MAXAPI)
+DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 5_15, 6_1, V, MAXAPI)
+(struct bpf_sockopt *ctx) {
+    return inet_setsockopt(ctx, KVER_5_15, API(V));
+}
+
+DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 5_10, 5_15, V, MAXAPI)
 (struct bpf_sockopt *ctx) {
     return inet_setsockopt(ctx, KVER_5_10, API(V));
 }

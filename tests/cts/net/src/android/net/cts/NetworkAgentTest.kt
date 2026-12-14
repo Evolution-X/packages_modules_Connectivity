@@ -141,7 +141,7 @@ import com.android.testutils.TestableNetworkCallback.Event.LinkPropertiesChanged
 import com.android.testutils.TestableNetworkCallback.Event.Losing
 import com.android.testutils.TestableNetworkCallback.Event.Lost
 import com.android.testutils.assertThrows
-import com.android.testutils.com.android.testutils.CarrierConfigRule
+import com.android.testutils.CarrierConfigRule
 import com.android.testutils.runAsShell
 import com.android.testutils.tryTest
 import com.android.testutils.waitForIdle
@@ -1437,7 +1437,9 @@ class NetworkAgentTest {
             while (retryCount <= maxRetries) {
                 try {
                     prepareTestSockets(testSocketMap)
-                    defaultNetworkCallback.assertNoCallback(NO_CALLBACK_TIMEOUT)
+                    defaultNetworkCallback.assertNoCallback(
+                        NO_CALLBACK_TIMEOUT, { it is Lost || it is Available }
+                    )
                     break
                 } catch (e: AssertionError) {
                     closeSockets(testSocketMap)

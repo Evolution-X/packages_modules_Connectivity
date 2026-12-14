@@ -20,7 +20,6 @@ import static android.net.ConnectivityManager.MULTIPATH_PREFERENCE_HANDOVER;
 import static android.net.ConnectivityManager.MULTIPATH_PREFERENCE_PERFORMANCE;
 import static android.net.ConnectivityManager.MULTIPATH_PREFERENCE_RELIABILITY;
 
-import static com.android.tethering.flags.Flags.FLAG_L4S_DEVELOPER_OPTION;
 import static com.android.net.module.util.ConnectivitySettingsUtils.getNetworkLegacyGlobalAvoidBadWifiSetting;
 import static com.android.net.module.util.ConnectivitySettingsUtils.getNetworkAvoidBadWifiSetting;
 import static com.android.net.module.util.ConnectivitySettingsUtils.getPrivateDnsModeAsString;
@@ -28,6 +27,7 @@ import static com.android.net.module.util.ConnectivitySettingsUtils.setNetworkLe
 import static com.android.net.module.util.ConnectivitySettingsUtils.setNetworkAvoidBadWifiSetting;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.IntRange;
 import android.annotation.NonNull;
@@ -61,8 +61,6 @@ import java.util.StringJoiner;
 
 /**
  * A manager class for connectivity module settings.
- *
- * @hide
  */
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
 public class ConnectivitySettingsManager {
@@ -108,50 +106,44 @@ public class ConnectivitySettingsManager {
      * Network activity refers to transmitting or receiving data on the network interfaces.
      *
      * Tracking is disabled if set to zero or negative value.
-     *
-     * @hide
      */
+    @Hide
     public static final String DATA_ACTIVITY_TIMEOUT_MOBILE = "data_activity_timeout_mobile";
 
     /**
      * Timeout to tracking Wifi data activity. Same as {@code DATA_ACTIVITY_TIMEOUT_MOBILE}
      * but for Wifi network.
-     *
-     * @hide
      */
+    @Hide
     public static final String DATA_ACTIVITY_TIMEOUT_WIFI = "data_activity_timeout_wifi";
 
     /** Dns resolver settings */
 
     /**
      * Sample validity in seconds to configure for the system DNS resolver.
-     *
-     * @hide
      */
+    @Hide
     public static final String DNS_RESOLVER_SAMPLE_VALIDITY_SECONDS =
             "dns_resolver_sample_validity_seconds";
 
     /**
      * Success threshold in percent for use with the system DNS resolver.
-     *
-     * @hide
      */
+    @Hide
     public static final String DNS_RESOLVER_SUCCESS_THRESHOLD_PERCENT =
             "dns_resolver_success_threshold_percent";
 
     /**
      * Minimum number of samples needed for statistics to be considered meaningful in the
      * system DNS resolver.
-     *
-     * @hide
      */
+    @Hide
     public static final String DNS_RESOLVER_MIN_SAMPLES = "dns_resolver_min_samples";
 
     /**
      * Maximum number taken into account for statistics purposes in the system DNS resolver.
-     *
-     * @hide
      */
+    @Hide
     public static final String DNS_RESOLVER_MAX_SAMPLES = "dns_resolver_max_samples";
 
     private static final int DNS_RESOLVER_DEFAULT_MIN_SAMPLES = 8;
@@ -161,17 +153,15 @@ public class ConnectivitySettingsManager {
 
     /**
      * The maximum number of notifications shown in 24 hours when switching networks.
-     *
-     * @hide
      */
+    @Hide
     public static final String NETWORK_SWITCH_NOTIFICATION_DAILY_LIMIT =
             "network_switch_notification_daily_limit";
 
     /**
      * The minimum time in milliseconds between notifications when switching networks.
-     *
-     * @hide
      */
+    @Hide
     public static final String NETWORK_SWITCH_NOTIFICATION_RATE_LIMIT_MILLIS =
             "network_switch_notification_rate_limit_millis";
 
@@ -180,9 +170,8 @@ public class ConnectivitySettingsManager {
     /**
      * The URL used for HTTP captive portal detection upon a new connection.
      * A 204 response code from the server is used for validation.
-     *
-     * @hide
      */
+    @Hide
     public static final String CAPTIVE_PORTAL_HTTP_URL = "captive_portal_http_url";
 
     /**
@@ -190,9 +179,8 @@ public class ConnectivitySettingsManager {
      * Must be one of the CAPTIVE_PORTAL_MODE_* constants below.
      *
      * The default for this setting is CAPTIVE_PORTAL_MODE_PROMPT.
-     *
-     * @hide
      */
+    @Hide
     public static final String CAPTIVE_PORTAL_MODE = "captive_portal_mode";
 
     /**
@@ -214,7 +202,7 @@ public class ConnectivitySettingsManager {
      */
     public static final int CAPTIVE_PORTAL_MODE_AVOID = 2;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             CAPTIVE_PORTAL_MODE_IGNORE,
@@ -227,16 +215,14 @@ public class ConnectivitySettingsManager {
 
     /**
      * Host name for global http proxy. Set via ConnectivityManager.
-     *
-     * @hide
      */
+    @Hide
     public static final String GLOBAL_HTTP_PROXY_HOST = "global_http_proxy_host";
 
     /**
      * Integer host port for global http proxy. Set via ConnectivityManager.
-     *
-     * @hide
      */
+    @Hide
     public static final String GLOBAL_HTTP_PROXY_PORT = "global_http_proxy_port";
 
     /**
@@ -245,17 +231,15 @@ public class ConnectivitySettingsManager {
      * Domains should be listed in a comma- separated list. Example of
      * acceptable formats: ".domain1.com,my.domain2.com" Use
      * ConnectivityManager to set/get.
-     *
-     * @hide
      */
+    @Hide
     public static final String GLOBAL_HTTP_PROXY_EXCLUSION_LIST =
             "global_http_proxy_exclusion_list";
 
     /**
      * The location PAC File for the proxy.
-     *
-     * @hide
      */
+    @Hide
     public static final String GLOBAL_HTTP_PROXY_PAC = "global_proxy_pac_url";
 
     /** Private dns settings */
@@ -267,16 +251,14 @@ public class ConnectivitySettingsManager {
      * a specific provider. It may be used to store the provider name even when the
      * mode changes so that temporarily disabling and re-enabling the specific
      * provider mode does not necessitate retyping the provider hostname.
-     *
-     * @hide
      */
+    @Hide
     public static final String PRIVATE_DNS_MODE = "private_dns_mode";
 
     /**
      * The specific Private DNS provider name.
-     *
-     * @hide
      */
+    @Hide
     public static final String PRIVATE_DNS_SPECIFIER = "private_dns_specifier";
 
     /**
@@ -285,9 +267,8 @@ public class ConnectivitySettingsManager {
      * all of which require explicit user action to enable/configure. See also b/79719289.
      *
      * Value is a string, suitable for assignment to PRIVATE_DNS_MODE above.
-     *
-     * @hide
      */
+    @Hide
     public static final String PRIVATE_DNS_DEFAULT_MODE = "private_dns_default_mode";
 
     /** Other settings */
@@ -296,9 +277,8 @@ public class ConnectivitySettingsManager {
      * The number of milliseconds to hold on to a PendingIntent based request. This delay gives
      * the receivers of the PendingIntent an opportunity to make a new network request before
      * the Network satisfying the request is potentially removed.
-     *
-     * @hide
      */
+    @Hide
     public static final String CONNECTIVITY_RELEASE_PENDING_INTENT_DELAY_MS =
             "connectivity_release_pending_intent_delay_ms";
 
@@ -309,9 +289,8 @@ public class ConnectivitySettingsManager {
      * See ConnectivityService for more info.
      *
      * (0 = disabled, 1 = enabled)
-     *
-     * @hide
      */
+    @Hide
     public static final String MOBILE_DATA_ALWAYS_ON = "mobile_data_always_on";
 
     /**
@@ -323,9 +302,8 @@ public class ConnectivitySettingsManager {
      * See ConnectivityService for more info.
      *
      * (0 = disabled, 1 = enabled)
-     *
-     * @hide
      */
+    @Hide
     public static final String WIFI_ALWAYS_REQUESTED = "wifi_always_requested";
 
     /**
@@ -336,9 +314,8 @@ public class ConnectivitySettingsManager {
      * 0: Don't avoid bad wifi, don't prompt the user. Get stuck on bad wifi like it's 2013.
      * null: Ask the user whether to switch away from bad wifi.
      * 1: Avoid bad wifi.
-     *
-     * @hide
      */
+    @Hide
     public static final String NETWORK_AVOID_BAD_WIFI = "network_avoid_bad_wifi";
 
     /**
@@ -359,17 +336,14 @@ public class ConnectivitySettingsManager {
     /**
      * L4S developer option is disabled.
      */
-    @FlaggedApi(FLAG_L4S_DEVELOPER_OPTION)
     public static final int L4S_DEVELOPER_OPTION_DISABLED = 0;
     /**
      * L4S developer option is enabled.
      */
-    @FlaggedApi(FLAG_L4S_DEVELOPER_OPTION)
     public static final int L4S_DEVELOPER_OPTION_ENABLED = 1;
     /**
      * The system will automatically determine the L4S developer option configuration.
      */
-    @FlaggedApi(FLAG_L4S_DEVELOPER_OPTION)
     public static final int L4S_DEVELOPER_OPTION_AUTOMATIC = 2;
 
     /**
@@ -391,9 +365,8 @@ public class ConnectivitySettingsManager {
      *   1: Avoid bad Wi-Fi for this subscription.
      *
      * For example: "1,1;2,0" would mean subId 1 avoids bad Wi-Fi, and subId 2 does not.
-     *
-     * @hide
      */
+    @Hide
     @FlaggedApi(Flags.FLAG_CARRIER_AWARE_AVOID_BAD_WIFI)
     public static final String NETWORK_CARRIER_AWARE_AVOID_BAD_WIFI =
             "network_carrier_aware_avoid_bad_wifi";
@@ -401,7 +374,7 @@ public class ConnectivitySettingsManager {
     private static final boolean DEFAULT_AVOID_BAD_WIFI = true;
     private static final boolean DEFAULT_SHOULD_SHOW_AVOID_BAD_WIFI = false;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             NETWORK_AVOID_BAD_WIFI_IGNORE,
@@ -410,7 +383,7 @@ public class ConnectivitySettingsManager {
     })
     public @interface NetworkAvoidBadWifi {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             L4S_DEVELOPER_OPTION_DISABLED,
@@ -423,41 +396,37 @@ public class ConnectivitySettingsManager {
      * User setting for ConnectivityManager.getMeteredMultipathPreference(). This value may be
      * overridden by the system based on device or application state. If null, the value
      * specified by config_networkMeteredMultipathPreference is used.
-     *
-     * @hide
      */
+    @Hide
     public static final String NETWORK_METERED_MULTIPATH_PREFERENCE =
             "network_metered_multipath_preference";
 
     /**
      * A list of uids that should go on cellular networks in preference even when higher-priority
      * networks are connected.
-     *
-     * @hide
      */
+    @Hide
     public static final String MOBILE_DATA_PREFERRED_UIDS = "mobile_data_preferred_uids";
 
     /**
      * One of the private DNS modes that indicates the private DNS mode is off.
      */
-    public static final int PRIVATE_DNS_MODE_OFF = ConnectivitySettingsUtils.PRIVATE_DNS_MODE_OFF;
+    public static final int PRIVATE_DNS_MODE_OFF = 1;
 
     /**
      * One of the private DNS modes that indicates the private DNS mode is automatic, which
      * will try to use the current DNS as private DNS.
      */
-    public static final int PRIVATE_DNS_MODE_OPPORTUNISTIC =
-            ConnectivitySettingsUtils.PRIVATE_DNS_MODE_OPPORTUNISTIC;
+    public static final int PRIVATE_DNS_MODE_OPPORTUNISTIC = 2;
 
     /**
      * One of the private DNS modes that indicates the private DNS mode is strict and the
      * {@link #PRIVATE_DNS_SPECIFIER} is required, which will try to use the value of
      * {@link #PRIVATE_DNS_SPECIFIER} as private DNS.
      */
-    public static final int PRIVATE_DNS_MODE_PROVIDER_HOSTNAME =
-            ConnectivitySettingsUtils.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME;
+    public static final int PRIVATE_DNS_MODE_PROVIDER_HOSTNAME = 3;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(value = {
             PRIVATE_DNS_MODE_OFF,
@@ -468,17 +437,15 @@ public class ConnectivitySettingsManager {
 
     /**
      * A list of uids that is allowed to use restricted networks.
-     *
-     * @hide
      */
+    @Hide
     public static final String UIDS_ALLOWED_ON_RESTRICTED_NETWORKS =
             "uids_allowed_on_restricted_networks";
 
     /**
      * A global rate limit that applies to all networks with NET_CAPABILITY_INTERNET when enabled.
-     *
-     * @hide
      */
+    @Hide
     public static final String INGRESS_RATE_LIMIT_BYTES_PER_SECOND =
             "ingress_rate_limit_bytes_per_second";
 
@@ -489,9 +456,8 @@ public class ConnectivitySettingsManager {
      * - "0": L4S developer option is disabled.
      * - "1": L4S developer option is enabled.
      * - null: The system will automatically determine the L4S developer option configuration.
-     *
-     *  @hide
      */
+    @Hide
     public static final String L4S_DEVELOPER_OPTION = "l4s_developer_option";
     /**
      * Get mobile data activity timeout from {@link Settings}.
@@ -1360,7 +1326,6 @@ public class ConnectivitySettingsManager {
      * @throws IllegalArgumentException if the provided {@code value} is invalid.
      *
      */
-    @FlaggedApi(FLAG_L4S_DEVELOPER_OPTION)
     public static void setL4sDeveloperOption(
             @NonNull Context context, @L4sDeveloperOption int value) {
         ConnectivitySettingsUtils.setL4sDeveloperOptionSetting(context, value);
@@ -1374,7 +1339,6 @@ public class ConnectivitySettingsManager {
      * @param context The {@link Context} to query the setting.
      * @return the value must be one of the {@code @L4sDeveloperOption} constants.
      */
-    @FlaggedApi(FLAG_L4S_DEVELOPER_OPTION)
     @L4sDeveloperOption
     public static int getL4sDeveloperOption(@NonNull Context context) {
         return ConnectivitySettingsUtils.getL4sDeveloperOptionSetting(context);

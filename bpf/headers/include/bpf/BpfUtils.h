@@ -18,7 +18,6 @@
 
 #include <errno.h>
 #include <linux/if_ether.h>
-#include <linux/pfkeyv2.h>
 #include <net/if.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +26,7 @@
 #include <sys/system_properties.h>
 #include <sys/utsname.h>
 
-#include <android-base/properties.h>
+#include <algorithm>
 #include <log/log.h>
 
 #include "KernelUtils.h"
@@ -43,7 +42,6 @@ static inline bool getIsCuttlefish() {
 
 const bool isCuttlefish = getIsCuttlefish();
 
-#ifdef BPF_UTILS_MORE_IS_FOO_HELPERS
 static inline bool getIsDesktop() {
     char value[PROP_VALUE_MAX] = {};
     if (__system_property_get("ro.boot.hardware", value) < 1) return false;
@@ -53,12 +51,12 @@ static inline bool getIsDesktop() {
 const bool isDesktop = getIsDesktop();
 
 static inline bool hasGSM() {
-    static std::string ph = base::GetProperty("gsm.current.phone-type", "");
-    static bool gsm = (ph != "");
+    static char ph[PROP_VALUE_MAX] = {};
+    static bool gsm = (__system_property_get("gsm.current.phone-type", ph) > 0) && (ph[0] != '\0');
     static bool logged = false;
     if (!logged) {
         logged = true;
-        ALOGI("hasGSM(gsm.current.phone-type='%s'): %s", ph.c_str(), gsm ? "true" : "false");
+        ALOGI("hasGSM(gsm.current.phone-type='%s'): %s", ph, gsm ? "true" : "false");
     }
     return gsm;
 }
@@ -66,32 +64,43 @@ static inline bool hasGSM() {
 static inline bool isTV() {
     if (hasGSM()) return false;  // TVs don't do GSM
 
-    static std::string key = base::GetProperty("ro.oem.key1", "");
-    static bool tv = base::StartsWith(key, "ATV00");
+    static char key[PROP_VALUE_MAX] = {};
+    static bool tv = (__system_property_get("ro.oem.key1", key) >= 5) && !strncmp(key, "ATV00", 5);
     static bool logged = false;
     if (!logged) {
         logged = true;
-        ALOGI("isTV(ro.oem.key1='%s'): %s.", key.c_str(), tv ? "true" : "false");
+        ALOGI("isTV(ro.oem.key1='%s'): %s.", key, tv ? "true" : "false");
     }
     return tv;
 }
 
 static inline bool isWear() {
-    static std::string wearSdkStr = base::GetProperty("ro.cw_build.wear_sdk.version", "");
-    static int wearSdkInt = base::GetIntProperty("ro.cw_build.wear_sdk.version", 0);
-    static std::string buildChars = base::GetProperty("ro.build.characteristics", "");
-    static std::vector<std::string> v = base::Tokenize(buildChars, ",");
-    static bool watch = (std::find(v.begin(), v.end(), "watch") != v.end());
+    static char wearSdkStr[PROP_VALUE_MAX] = {};
+    static int wearSdkInt = (__system_property_get("ro.cw_build.wear_sdk.version", wearSdkStr) > 0)
+                                    ? atoi(wearSdkStr)
+                                    : 0;
+    static char buildChars[PROP_VALUE_MAX] = {};
+    static bool watch = []() {
+        if (__system_property_get("ro.build.characteristics", buildChars) > 0) {
+            char buf[PROP_VALUE_MAX] = {};
+            memcpy(buf, buildChars, sizeof(buf));
+            char* saveptr = nullptr;
+            for (char* tok = strtok_r(buf, ",", &saveptr); tok;
+                 tok = strtok_r(nullptr, ",", &saveptr)) {
+                if (!strcmp(tok, "watch")) return true;
+            }
+        }
+        return false;
+    }();
     static bool wear = (wearSdkInt > 0) || watch;
     static bool logged = false;
     if (!logged) {
         logged = true;
         ALOGI("isWear(ro.cw_build.wear_sdk.version=%d[%s] ro.build.characteristics='%s'): %s",
-              wearSdkInt, wearSdkStr.c_str(), buildChars.c_str(), wear ? "true" : "false");
+              wearSdkInt, wearSdkStr, buildChars, wear ? "true" : "false");
     }
     return wear;
 }
-#endif
 
 static inline int get_api_level_full() {
     // This fetches/parses 'ro.build.version.sdk' system property.
@@ -116,7 +125,9 @@ static inline int get_api_level_full() {
     fclose(f);
     const int api_level_fuller = a * 100 + b * 10 + c * 2;  // 3x.y.z -> 3xy[2z]
 
-    const bool unreleased = (base::GetProperty("ro.build.version.codename", "REL") != "REL");
+    char codename[PROP_VALUE_MAX] = {};
+    const bool unreleased = (__system_property_get("ro.build.version.codename", codename) > 0) &&
+                            strcmp(codename, "REL") != 0;
     int rv = std::max(api_level_fuller, api_level_full) + unreleased;
 
     // no extra magic on RELeased builds
@@ -136,11 +147,21 @@ static inline int get_api_level_full() {
     if (res < 0) return rv;  // symlink missing?
     src_apex[res] = 0; // forcibly NUL terminate, safe since sizeof-1 above
 
-    if (rv != 3701) return rv;
+    // to continue version must match current value from netbpfload.rc + unreleased flag.
+    if (rv != 3721) return rv;  // 3721 is 37.2.0 unreleased
+
+    int val = atoi(src_apex);
+    if (val % 100000 != 99999) return rv;  // builds from source end in five 9s
+    val /= 100000;  // leaves us with the first 4 digits
+    if (val >= 4000) return rv;  // ignore ridiculously large values
 
     // platform/system reported value of RELEASE_DEFAULT_UPDATABLE_MODULE_VERSION at build time
-    if (!strcmp(src_apex, "371899999")) return 3703;  // trunk -> 26Q3
-    if (!strcmp(src_apex, "373399999")) return 3705;  // trunk_staging -> 26Q3
+    // (based on observation, starts at major sdk * 100 + 3, and goes up by 5 per month)
+    if (val >= 3800) return 3801; // 27Q2 - Android 18,      D
+    if (val >= 3743) return 3723; // 27Q1 - Android 17 QPR3, C2+, Feb QPR
+    // (val >= 3728) return 3721; // 26Q4 - Android 17 QPR2, C2,  Nov QPR
+    // (val >= 3718) return 3711; // 26Q3 - Android 17 QPR1, C1,  Sep QPR
+    // (val >= 3703) return 3701; // 26Q2 - Android 17,      C,   Jun
 
     return rv;
 }
@@ -155,9 +176,9 @@ const bool isAtLeastV    = (api_level_full >= 3500);  // 35
 const bool isAtLeast25Q2 = (api_level_full >= 3600);  // 36.0
 const bool isAtLeast25Q4 = (api_level_full >= 3610);  // 36.1
 const bool isAtLeast26Q2 = (api_level_full >= 3700);  // 37.0
-const bool isAtLeast26Q3 = (api_level_full >= 3702);  // 37.0+
-const bool isAtLeast26Q4 = (api_level_full >= 3710);  // 37.1
-const bool isAtLeast27Q1 = (api_level_full >= 3712);  // 37.1+
+const bool isAtLeast26Q3 = (api_level_full >= 3710);  // 37.1
+const bool isAtLeast26Q4 = (api_level_full >= 3720);  // 37.2
+const bool isAtLeast27Q1 = (api_level_full >= 3722);  // 37.2+
 const bool isAtLeast27Q2 = (api_level_full >= 3800);  // 38.0
 
 // See kernel's net/core/sock_diag.c __sock_gen_cookie()
@@ -183,31 +204,6 @@ static inline uint64_t getSocketCookie(int sockFd) {
         return NONEXISTENT_COOKIE;
     }
     return sock_cookie;
-}
-
-static inline int synchronizeKernelRCU() {
-    // This is a temporary hack for network stats map swap on devices running
-    // 4.9 kernels. The kernel code of socket release on pf_key socket will
-    // explicitly call synchronize_rcu() which is exactly what we need.
-    //
-    // Linux 4.14/4.19/5.4/5.10/5.15/6.1/6.6/6.12 (& 6.13) have this behaviour.
-    // see net/key/af_key.c: pfkey_release() -> synchronize_rcu()
-    // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/key/af_key.c?h=v6.13#n185
-    const int pfSocket = socket(AF_KEY, SOCK_RAW | SOCK_CLOEXEC, PF_KEY_V2);
-
-    if (pfSocket < 0) {
-        const int err = errno;
-        ALOGE("create PF_KEY socket failed: %s", strerror(err));
-        return -err;
-    }
-
-    // When closing socket, synchronize_rcu() gets called in sock_release().
-    if (close(pfSocket)) {
-        const int err = errno;
-        ALOGE("failed to close the PF_KEY socket: %s", strerror(err));
-        return -err;
-    }
-    return 0;
 }
 
 static inline int setrlimitForTest() {

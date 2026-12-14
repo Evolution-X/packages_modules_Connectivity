@@ -68,10 +68,6 @@ import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.platform.test.annotations.AppModeFull;
-import android.platform.test.annotations.RequiresFlagsEnabled;
-import android.platform.test.flag.junit.CheckFlagsRule;
-import android.platform.test.flag.junit.DeviceFlagsValueProvider;
-import android.provider.Flags;
 import android.text.TextUtils;
 import android.util.ArraySet;
 import android.util.Range;
@@ -81,7 +77,6 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.HexDump;
 import com.android.net.module.util.SdkUtil;
-import com.android.testutils.DevSdkIgnoreRule;
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo;
 import com.android.testutils.DevSdkIgnoreRunner;
 import com.android.testutils.TestableNetworkCallback;
@@ -124,13 +119,6 @@ public class Ikev2VpnTest {
     // TODO: make AppOpsManager.OP_ACTIVATE_VPN API
     private static final int OP_ACTIVATE_VPN = 47;
     private static final int OP_ACTIVATE_PLATFORM_VPN = 94;
-
-    @Rule(order = 0)
-    public final DevSdkIgnoreRule mIgnoreRule = new DevSdkIgnoreRule();
-
-    @Rule(order = 1)
-    public final CheckFlagsRule mCheckFlagsRule =
-            DeviceFlagsValueProvider.createCheckFlagsRule();
 
     // Test vectors for IKE negotiation in test mode.
     private static final String SUCCESSFUL_IKE_INIT_RESP_V4 =
@@ -618,7 +606,7 @@ public class Ikev2VpnTest {
                         && c.hasCapability(NET_CAPABILITY_INTERNET)
                         && !c.hasCapability(NET_CAPABILITY_VALIDATED)
                         && Process.myUid() == c.getOwnerUid()
-                        && Objects.equals(c.getUids(), expectedRanges));
+                        && isVpnUidRangeAsExpected(c.getUids(), expectedRanges));
         cb.expect(Event.LINK_PROPERTIES_CHANGED, vpnNetwork);
         cb.expect(Event.BLOCKED_STATUS, vpnNetwork);
 
@@ -642,6 +630,27 @@ public class Ikev2VpnTest {
         // callbacks such as linkproperties change.
         cb.eventuallyExpect(Event.LOST, TIMEOUT_MS,
                 lost -> vpnNetwork.equals(lost.getNetwork()));
+    }
+
+    /**
+     * Checks if the provided actual UID ranges are consistent with the expected allowed UID ranges
+     * for the VPN.
+     *
+     * <p>For SDK versions older than {@link com.android.net.module.util.SdkUtil#isAtLeast26Q2()},
+     * this check is bypassed and always returns {@code true}. This is because this test never take
+     * UID range into consideration. Enforcing this check on older versions could potentially cause
+     * OEM to fail the MTS.
+     *
+     * @param actualRanges The set of actual UID ranges reported by the network capabilities.
+     * @param expectedRanges The set of expected allowed UID ranges for the VPN.
+     * @return {@code true} if the UID ranges are consistent (either matching or bypassed due to
+     *         older SDK version), {@code false} otherwise.
+     */
+    private boolean isVpnUidRangeAsExpected(
+            @Nullable Set<Range<Integer>> actualRanges,
+            @NonNull Set<Range<Integer>> expectedRanges
+    ) {
+        return !SdkUtil.isAtLeast26Q2() || Objects.equals(actualRanges, expectedRanges);
     }
 
     private void registerNetworkCallback(NetworkRequest request, TestableNetworkCallback callback) {
@@ -900,7 +909,6 @@ public class Ikev2VpnTest {
     }
 
     @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
-    @RequiresFlagsEnabled(Flags.FLAG_EXPOSE_VPN_APP_EXCLUSION_SETTINGS)
     @Test
     public void testGetAppExclusionList_throwsSecurityException() throws Exception {
         assertThrows(
@@ -911,7 +919,6 @@ public class Ikev2VpnTest {
     }
 
     @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
-    @RequiresFlagsEnabled(Flags.FLAG_EXPOSE_VPN_APP_EXCLUSION_SETTINGS)
     @Test
     public void testSetAppExclusionList_throwsSecurityException() throws Exception {
         assertThrows(
@@ -922,7 +929,6 @@ public class Ikev2VpnTest {
     }
 
     @Test @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
-    @RequiresFlagsEnabled(Flags.FLAG_EXPOSE_VPN_APP_EXCLUSION_SETTINGS)
     public void testStartStopVpnProfile_defaultDenyList() throws Exception {
         assertExclusionListEmpty();
 
@@ -932,7 +938,6 @@ public class Ikev2VpnTest {
     }
 
     @Test @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
-    @RequiresFlagsEnabled(Flags.FLAG_EXPOSE_VPN_APP_EXCLUSION_SETTINGS)
     public void testStartStopVpnProfile_addOneExcludedApp() throws Exception {
         // Set excluded app list
         List<String> excludedPkgNames = new ArrayList<>();

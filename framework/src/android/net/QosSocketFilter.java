@@ -26,6 +26,7 @@ import static android.system.OsConstants.IPPROTO_UDP;
 import static android.system.OsConstants.SOCK_DGRAM;
 import static android.system.OsConstants.SOCK_STREAM;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.ParcelFileDescriptor;
@@ -45,9 +46,8 @@ import java.util.Objects;
 
 /**
  * Filters a {@link QosSession} according to the binding on the provided {@link Socket}.
- *
- * @hide
  */
+@Hide
 public class QosSocketFilter extends QosFilter {
 
     private static final String TAG = QosSocketFilter.class.getSimpleName();
@@ -76,14 +76,14 @@ public class QosSocketFilter extends QosFilter {
     /**
      * Performs two validations:
      * 1. If the socket is not bound, then return
-     *    {@link QosCallbackException.EX_TYPE_FILTER_SOCKET_NOT_BOUND}. This is detected
+     *    {@link QosCallbackException#EX_TYPE_FILTER_SOCKET_NOT_BOUND}. This is detected
      *    by checking the local address on the filter which becomes null when the socket is no
      *    longer bound.
      * 2. In the scenario that the socket is now bound to a different local address, which can
      *    happen in the case of UDP, then
-     *    {@link QosCallbackException.EX_TYPE_FILTER_SOCKET_LOCAL_ADDRESS_CHANGED} is returned.
+     *    {@link QosCallbackException#EX_TYPE_FILTER_SOCKET_LOCAL_ADDRESS_CHANGED} is returned.
      * 3. In the scenario that the UDP socket changed remote address, then
-     *    {@link QosCallbackException.EX_TYPE_FILTER_SOCKET_REMOTE_ADDRESS_CHANGED} is returned.
+     *    {@link QosCallbackException#EX_TYPE_FILTER_SOCKET_REMOTE_ADDRESS_CHANGED} is returned.
      *
      * @return validation error code
      */

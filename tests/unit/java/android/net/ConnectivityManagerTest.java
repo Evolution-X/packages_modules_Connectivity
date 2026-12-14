@@ -50,8 +50,8 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -81,7 +81,6 @@ import com.android.testutils.DevSdkIgnoreRule;
 import com.android.testutils.DevSdkIgnoreRunner;
 
 import org.junit.Before;
-import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -95,8 +94,6 @@ import java.lang.ref.WeakReference;
 @SmallTest
 @DevSdkIgnoreRule.IgnoreUpTo(VERSION_CODES.R)
 public class ConnectivityManagerTest {
-    @Rule
-    public final DevSdkIgnoreRule mIgnoreRule = new DevSdkIgnoreRule();
     private static final int TIMEOUT_MS = 30_000;
     private static final int SHORT_TIMEOUT_MS = 150;
 
@@ -314,7 +311,8 @@ public class ConnectivityManagerTest {
 
         when(mCtx.getApplicationInfo()).thenReturn(info);
         when(mService.requestNetwork(anyInt(), any(), anyInt(), any(), anyInt(), any(), anyInt(),
-                anyInt(), any(), nullable(String.class), anyInt())).thenReturn(request);
+                anyInt(), any(), nullable(String.class), anyInt())).thenReturn(
+                request);
 
         Handler handler = new Handler(Looper.getMainLooper());
         manager.requestNetwork(request, callback, handler);
@@ -522,8 +520,6 @@ public class ConnectivityManagerTest {
     @Test
     public void testDeclaredMethodsFlag_requestWithMixedMethods_RegistrationFlagsMatch()
             throws Exception {
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
 
         final NetworkRequest request = new NetworkRequest.Builder().build();
@@ -563,8 +559,6 @@ public class ConnectivityManagerTest {
     public void testDeclaredMethodsFlag_listenWithMixedMethods_RegistrationFlagsMatch()
             throws Exception {
         final NetworkRequest request = new NetworkRequest.Builder().build();
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
 
         final NetworkCallback callback2 = new ConnectivityManager.NetworkCallback() {
@@ -595,8 +589,6 @@ public class ConnectivityManagerTest {
     @Test
     public void testDeclaredMethodsFlag_requestWithHiddenAvailableCallback_RegistrationFlagsMatch()
             throws Exception {
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
 
         final NetworkCallback hiddenOnAvailableCb = new ConnectivityManager.NetworkCallback() {
@@ -621,8 +613,6 @@ public class ConnectivityManagerTest {
     @Test
     public void testDeclaredMethodsFlag_requestWithoutAvailableCallback_RegistrationFlagsMatch()
             throws Exception {
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
         final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -637,8 +627,6 @@ public class ConnectivityManagerTest {
     @Test
     public void testDeclaredMethodsFlag_listenWithMock_OptimizationDisabled()
             throws Exception {
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
         final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -649,14 +637,12 @@ public class ConnectivityManagerTest {
         verify(mService).listenForNetwork(
                 any(), any(), any(), anyInt(), any(), any(),
                 // Mock that does not call the constructor -> do not use the optimization
-                eq(~0));
+                eq(~0 & ~(1 << ConnectivityManager.CALLBACK_PROXY_CHANGED)));
     }
 
     @Test
     public void testDeclaredMethodsFlag_requestWitNoCallback_OptimizationDisabled()
             throws Exception {
-        doReturn(ConnectivityManager.FEATURE_USE_DECLARED_METHODS_FOR_CALLBACKS)
-                .when(mService).getEnabledConnectivityManagerFeatures();
         final ConnectivityManager manager = new ConnectivityManager(mCtx, mService);
         final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -667,6 +653,6 @@ public class ConnectivityManagerTest {
         verify(mService).requestNetwork(
                 anyInt(), any(), anyInt(), any(), anyInt(), any(), anyInt(), anyInt(), any(), any(),
                 // No callbacks overridden -> do not use the optimization
-                eq(~0));
+                eq(~0 & ~(1 << ConnectivityManager.CALLBACK_PROXY_CHANGED)));
     }
 }

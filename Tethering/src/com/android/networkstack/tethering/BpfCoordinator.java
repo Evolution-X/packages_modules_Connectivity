@@ -27,7 +27,6 @@ import static android.net.netstats.provider.NetworkStatsProvider.QUOTA_UNLIMITED
 import static android.system.OsConstants.ETH_P_IP;
 import static android.system.OsConstants.ETH_P_IPV6;
 
-import static com.android.internal.annotations.VisibleForTesting.Visibility.PRIVATE;
 import static com.android.net.module.util.NetworkStackConstants.IPV4_MIN_MTU;
 import static com.android.net.module.util.NetworkStackConstants.IPV6_ADDR_LEN;
 import static com.android.net.module.util.ip.ConntrackMonitor.ConntrackEvent;
@@ -36,8 +35,8 @@ import static com.android.networkstack.tethering.BpfUtils.UPSTREAM;
 import static com.android.networkstack.tethering.TetheringConfiguration.DEFAULT_TETHER_OFFLOAD_POLL_INTERVAL_MS;
 import static com.android.networkstack.tethering.TetheringFeatureFlags.TETHER_ACTIVE_SESSIONS_METRICS;
 import static com.android.networkstack.tethering.UpstreamNetworkState.isVcnInterface;
-import static com.android.networkstack.tethering.util.TetheringUtils.getTetheringJniLibraryName;
 
+import android.annotation.Hide;
 import android.app.usage.NetworkStatsManager;
 import android.content.Context;
 import android.net.INetd;
@@ -64,8 +63,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
-import com.android.modules.utils.build.SdkLevel;
+import android.util.IndentingPrintWriter;
 import com.android.net.module.util.BpfDump;
 import com.android.net.module.util.BpfMap;
 import com.android.net.module.util.CollectionUtils;
@@ -74,9 +72,9 @@ import com.android.net.module.util.IBpfMap;
 import com.android.net.module.util.InterfaceParams;
 import com.android.net.module.util.NetworkStackConstants;
 import com.android.net.module.util.SharedLog;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.S64;
-import com.android.net.module.util.Struct.U32;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.S64;
+import com.android.net.module.util.U32;
 import com.android.net.module.util.bpf.Tether4Key;
 import com.android.net.module.util.bpf.Tether4Value;
 import com.android.net.module.util.bpf.TetherStatsValue;
@@ -116,17 +114,9 @@ import java.util.Set;
  *  - Set data limit.
  *  - Set global alert.
  *  - Add/remove forwarding rules.
- *
- * @hide
  */
+@Hide
 public class BpfCoordinator {
-    // Ensure the JNI code is loaded. In production this will already have been loaded by
-    // TetherService, but for tests it needs to be either loaded here or loaded by every test.
-    // TODO: is there a better way?
-    static {
-        System.loadLibrary(getTetheringJniLibraryName());
-    }
-
     private static final String TAG = BpfCoordinator.class.getSimpleName();
     private static final int DUMP_TIMEOUT_MS = 10_000;
     private static final MacAddress NULL_MAC_ADDRESS = MacAddress.fromString(
@@ -154,7 +144,8 @@ public class BpfCoordinator {
 
 
     /** The names of all the BPF counters defined in offload.h. */
-    public static final String[] sBpfCounterNames = getBpfCounterNames();
+    public static final String[] sBpfCounterNames =
+            com.android.net.module.util.BpfUtils.getBpfCounterNames();
 
     private static String makeMapPath(String which) {
         return "/sys/fs/bpf/tethering/map_offload_tether_" + which + "_map";
@@ -1553,13 +1544,6 @@ public class BpfCoordinator {
 
     // Handles updates to IPv6 downstream rules if a neighbor event is received.
     private void addOrRemoveIpv6Downstream(@NonNull IpServer ipServer, NeighborEvent e) {
-        // mInterfaceParams must be non-null or the event would not have arrived.
-        if (e == null) return;
-        if (!(e.ip instanceof Inet6Address) || e.ip.isMulticastAddress()
-                || e.ip.isLoopbackAddress() || e.ip.isLinkLocalAddress()) {
-            return;
-        }
-
         // When deleting rules, we still need to pass a non-null MAC, even though it's ignored.
         // Do this here instead of in the Ipv6DownstreamRule constructor to ensure that we
         // never add rules with a null MAC, only delete them.
@@ -1579,12 +1563,6 @@ public class BpfCoordinator {
     }
 
     private void updateClientInfoIpv4(@NonNull IpServer ipServer, NeighborEvent e) {
-        if (e == null) return;
-        if (!(e.ip instanceof Inet4Address) || e.ip.isMulticastAddress()
-                || e.ip.isLoopbackAddress() || e.ip.isLinkLocalAddress()) {
-            return;
-        }
-
         InterfaceParams interfaceParams = ipServer.getInterfaceParams();
         if (interfaceParams == null) return;
 
@@ -1602,11 +1580,16 @@ public class BpfCoordinator {
     }
 
     private void handleNeighborEvent(@NonNull IpServer ipServer, NeighborEvent e) {
-        InterfaceParams interfaceParams = ipServer.getInterfaceParams();
-        if (interfaceParams != null
-                && interfaceParams.index == e.ifindex
-                && interfaceParams.hasMacAddress) {
+        if (e == null || !ipServer.isValidDownstreamAddress(e.ip, e.isValid())) return;
+
+        InterfaceParams params = ipServer.getInterfaceParams();
+        if (params == null || params.index != e.ifindex || !params.hasMacAddress) {
+            return;
+        }
+
+        if (e.ip instanceof Inet6Address) {
             addOrRemoveIpv6Downstream(ipServer, e);
+        } else if (e.ip instanceof Inet4Address) {
             updateClientInfoIpv4(ipServer, e);
         }
     }
@@ -3230,6 +3213,4 @@ public class BpfCoordinator {
 
         return 0;
     }
-
-    private static native String[] getBpfCounterNames();
 }

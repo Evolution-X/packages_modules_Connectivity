@@ -18,6 +18,7 @@ package android.net.ip;
 
 import static android.net.INetd.IF_STATE_DOWN;
 import static android.net.INetd.IF_STATE_UP;
+import static android.net.InetAddresses.parseNumericAddress;
 import static android.net.RouteInfo.RTN_UNICAST;
 import static android.net.TetheringManager.CONNECTIVITY_SCOPE_GLOBAL;
 import static android.net.TetheringManager.CONNECTIVITY_SCOPE_LOCAL;
@@ -39,9 +40,7 @@ import static android.net.ip.IpServer.getTetherableIpv6Prefixes;
 
 import static com.android.modules.utils.build.SdkLevel.isAtLeastT;
 import static com.android.modules.utils.build.SdkLevel.isAtLeastV;
-import static com.android.net.module.util.ConnectivityCommonFlags.USE_ROUTE_PARCEL_IPCS;
 import static com.android.net.module.util.Inet4AddressUtils.intToInet4AddressHTH;
-import static com.android.networkstack.tethering.TetheringFeatureFlags.TETHERING_AND_P2P_GO_LOCAL_AGENT;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -71,7 +70,6 @@ import static org.mockito.Mockito.when;
 
 import android.content.Context;
 import android.net.INetd;
-import android.net.InetAddresses;
 import android.net.InterfaceConfigurationParcel;
 import android.net.IpPrefix;
 import android.net.LinkAddress;
@@ -107,11 +105,8 @@ import com.android.networkstack.tethering.metrics.TetheringMetrics;
 import com.android.networkstack.tethering.util.InterfaceSet;
 import com.android.networkstack.tethering.util.PrefixUtils;
 import com.android.testutils.DevSdkIgnoreRule;
-import com.android.testutils.DevSdkIgnoreRule.IgnoreAfter;
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule.FeatureFlag;
-import com.android.tethering.mainline.beta.Flags;
+import com.android.testutils.SetFeatureFlagsRule;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -145,6 +140,8 @@ public class IpServerTest {
             }, (name) -> mFeatureFlags.getOrDefault(name, false));
 
     private static final String IFACE_NAME = "testnet1";
+    private static final RouteInfo LINK_LOCAL_ROUTE = new RouteInfo(new IpPrefix("fe80::/64"),
+            null, IFACE_NAME, RouteInfo.RTN_UNICAST);
     private static final String UPSTREAM_IFACE = "upstream0";
     private static final String UPSTREAM_IFACE2 = "upstream1";
     private static final String IPSEC_IFACE = "ipsec0";
@@ -229,15 +226,6 @@ public class IpServerTest {
         when(mDependencies.getInterfaceParams(UPSTREAM_IFACE)).thenReturn(UPSTREAM_IFACE_PARAMS);
         when(mDependencies.getInterfaceParams(UPSTREAM_IFACE2)).thenReturn(UPSTREAM_IFACE_PARAMS2);
         when(mDependencies.getInterfaceParams(IPSEC_IFACE)).thenReturn(IPSEC_IFACE_PARAMS);
-        final boolean agentFeatureEnabled = mFeatureFlags.getOrDefault(
-                Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT, false);
-        doReturn(agentFeatureEnabled).when(mDependencies).isTetheringFeatureNotChickenedOut(any(),
-                eq(TETHERING_AND_P2P_GO_LOCAL_AGENT));
-        doReturn(agentFeatureEnabled).when(mDependencies)
-                .isTetheringAndP2pGoLocalAgentBetaFlagEnabled();
-        doAnswer(
-                invocation -> mFeatureFlags.getOrDefault((String) invocation.getArgument(1), true)
-        ).when(mDependencies).isFeatureNotChickenedOut(any(), anyString());
         if (isAtLeastV()) {
             when(mDependencies.makeNetworkAgent(any(), any(), anyString(), anyInt(), any()))
                     .thenReturn(mNetworkAgent);
@@ -383,13 +371,11 @@ public class IpServerTest {
         verifyNoMoreInteractions(mNetd, mCallback);
     }
 
-    private boolean isTetheringNetworkAgentFeatureEnabled() {
-        return isAtLeastV() && mFeatureFlags.getOrDefault(
-                Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT, false);
+    private boolean isUsingLocalNetworkAgents() {
+        return mIpServer.shouldEnableTetheringAndP2pGoLocalAgent();
     }
 
     @Test
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     public void canBeTetheredAsBluetooth() throws Exception {
         initStateMachine(TETHERING_BLUETOOTH);
 
@@ -407,13 +393,13 @@ public class IpServerTest {
                     IFACE_NAME.equals(cfg.ifName) && assertContainsFlag(cfg.flags, IF_STATE_UP)));
         }
         inOrder.verify(mNetd).tetherInterfaceAdd(IFACE_NAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
             verifyNeverNetworkAddRoute(inOrder);
         } else {
             inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
             // One for ipv4 route, one for ipv6 link local route.
-            verifyNetworkAddRoute(inOrder, true, 2);
+            verifyNetworkAddRoute(inOrder, 2);
         }
         inOrder.verify(mCallback).updateInterfaceState(
                 mIpServer, STATE_TETHERED, TETHER_ERROR_NO_ERROR);
@@ -430,7 +416,7 @@ public class IpServerTest {
         InOrder inOrder = inOrder(mCallback, mNetd, mRoutingCoordinatorManager);
         inOrder.verify(mNetd).tetherApplyDnsInterfaces();
         inOrder.verify(mNetd).tetherInterfaceRemove(IFACE_NAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             inOrder.verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
         } else {
             inOrder.verify(mNetd).networkRemoveInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
@@ -454,7 +440,6 @@ public class IpServerTest {
     }
 
     @Test
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     public void canBeTetheredAsUsb() throws Exception {
         initStateMachine(TETHERING_USB);
 
@@ -467,12 +452,12 @@ public class IpServerTest {
         inOrder.verify(mNetd).interfaceSetCfg(argThat(cfg ->
                 IFACE_NAME.equals(cfg.ifName) && assertContainsFlag(cfg.flags, IF_STATE_UP)));
         inOrder.verify(mNetd).tetherInterfaceAdd(IFACE_NAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
             verifyNeverNetworkAddRoute(inOrder);
         } else {
             inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
-            verifyNetworkAddRoute(inOrder, true, 2);
+            verifyNetworkAddRoute(inOrder, 2);
         }
         inOrder.verify(mCallback).updateInterfaceState(
                 mIpServer, STATE_TETHERED, TETHER_ERROR_NO_ERROR);
@@ -483,7 +468,6 @@ public class IpServerTest {
     }
 
     @Test
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     public void canBeTetheredAsWifiP2p_NotUsingDedicatedIp() throws Exception {
         initStateMachine(TETHERING_WIFI_P2P);
 
@@ -496,8 +480,13 @@ public class IpServerTest {
         inOrder.verify(mNetd).interfaceSetCfg(argThat(cfg ->
                   IFACE_NAME.equals(cfg.ifName) && assertNotContainsFlag(cfg.flags, IF_STATE_UP)));
         inOrder.verify(mNetd).tetherInterfaceAdd(IFACE_NAME);
-        inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
-        verifyNetworkAddRoute(inOrder, true, 2);
+        if (isUsingLocalNetworkAgents()) {
+            inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
+            verifyNeverNetworkAddRoute(inOrder);
+        } else {
+            inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
+            verifyNetworkAddRoute(inOrder, 2);
+        }
         inOrder.verify(mCallback).updateInterfaceState(
                 mIpServer, STATE_LOCAL_ONLY, TETHER_ERROR_NO_ERROR);
         inOrder.verify(mCallback).updateLinkProperties(
@@ -507,7 +496,6 @@ public class IpServerTest {
     }
 
     @Test
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     public void canBeTetheredAsWifiP2p_UsingDedicatedIp() throws Exception {
         initStateMachine(TETHERING_WIFI_P2P, false /* usingLegacyDhcp */, DEFAULT_USING_BPF_OFFLOAD,
                 true /* shouldEnableWifiP2pDedicatedIp */);
@@ -523,8 +511,13 @@ public class IpServerTest {
         inOrder.verify(mNetd).interfaceSetCfg(argThat(cfg ->
                 IFACE_NAME.equals(cfg.ifName) && assertNotContainsFlag(cfg.flags, IF_STATE_UP)));
         inOrder.verify(mNetd).tetherInterfaceAdd(IFACE_NAME);
-        inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
-        verifyNetworkAddRoute(inOrder, true, 2);
+        if (isUsingLocalNetworkAgents()) {
+            inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
+            verifyNeverNetworkAddRoute(inOrder);
+        } else {
+            inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
+            verifyNetworkAddRoute(inOrder, 2);
+        }
         inOrder.verify(mCallback).updateInterfaceState(
                 mIpServer, STATE_LOCAL_ONLY, TETHER_ERROR_NO_ERROR);
         inOrder.verify(mCallback).updateLinkProperties(
@@ -652,7 +645,7 @@ public class IpServerTest {
         inOrder.verify(mBpfCoordinator).clearAllIpv6Rules(mIpServer);
         inOrder.verify(mNetd).tetherApplyDnsInterfaces();
         inOrder.verify(mNetd).tetherInterfaceRemove(IFACE_NAME);
-        if (isTetheringNetworkAgentFeatureEnabled()) {
+        if (isUsingLocalNetworkAgents()) {
             inOrder.verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
         } else {
             inOrder.verify(mNetd).networkRemoveInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
@@ -791,7 +784,6 @@ public class IpServerTest {
     }
 
     @Test
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     public void testOnNewPrefixRequest() throws Exception {
         initStateMachine(TETHERING_NCM);
         dispatchCommand(IpServer.CMD_TETHER_REQUESTED, 0, 0,
@@ -811,9 +803,14 @@ public class IpServerTest {
         inOrder.verify(mRoutingCoordinatorManager).requestStickyDownstreamAddress(anyInt(),
                 eq(CONNECTIVITY_SCOPE_LOCAL), any());
         inOrder.verify(mRoutingCoordinatorManager, never()).requestDownstreamAddress(any());
-        inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
-        // One for ipv4 route, one for ipv6 link local route.
-        verifyNetworkAddRoute(inOrder, true, 2);
+        if (isUsingLocalNetworkAgents()) {
+            inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
+            verifyNeverNetworkAddRoute(inOrder);
+        } else {
+            inOrder.verify(mNetd).networkAddInterface(INetd.LOCAL_NET_ID, IFACE_NAME);
+            // One for ipv4 route, one for ipv6 link local route.
+            verifyNetworkAddRoute(inOrder, 2);
+        }
         inOrder.verify(mCallback).updateInterfaceState(
                 mIpServer, STATE_LOCAL_ONLY, TETHER_ERROR_NO_ERROR);
         inOrder.verify(mCallback).updateLinkProperties(eq(mIpServer), lpCaptor.capture());
@@ -836,7 +833,12 @@ public class IpServerTest {
         final LinkProperties linkProperties = lpCaptor.getValue();
         final List<LinkAddress> linkAddresses = linkProperties.getLinkAddresses();
         assertEquals(1, linkProperties.getLinkAddresses().size());
-        assertEquals(1, linkProperties.getRoutes().size());
+        final RouteInfo expectedIpv4Route = new RouteInfo(
+                new IpPrefix(linkAddresses.get(0).getAddress(),
+                        linkAddresses.get(0).getPrefixLength()),
+                null, IFACE_NAME, RouteInfo.RTN_UNICAST);
+        assertRoutes(List.of(LINK_LOCAL_ROUTE, expectedIpv4Route),
+                linkProperties.getRoutes());
         final IpPrefix prefix = new IpPrefix(linkAddresses.get(0).getAddress(),
                 linkAddresses.get(0).getPrefixLength());
         assertNotEquals(prefix, new IpPrefix("192.168.42.0/24"));
@@ -938,7 +940,7 @@ public class IpServerTest {
         linkProp.setInterfaceName(iface);
         linkProp.addLinkAddress(new LinkAddress("2001:db8::1/64"));
         linkProp.addRoute(new RouteInfo(new IpPrefix("::/0"), null, iface, RTN_UNICAST));
-        final InetAddress dns = InetAddresses.parseNumericAddress("2001:4860:4860::8888");
+        final InetAddress dns = parseNumericAddress("2001:4860:4860::8888");
         linkProp.addDnsServer(dns);
 
         return linkProp;
@@ -1031,8 +1033,13 @@ public class IpServerTest {
     }
 
     private TetheringRequest createMockTetheringRequest(int connectivityScope) {
+        return createMockTetheringRequest(connectivityScope, TETHERING_WIFI);
+    }
+
+    private TetheringRequest createMockTetheringRequest(int connectivityScope, int tetheringType) {
         TetheringRequest request = mock(TetheringRequest.class);
         when(request.getConnectivityScope()).thenReturn(connectivityScope);
+        when(request.getTetheringType()).thenReturn(tetheringType);
         return request;
     }
 
@@ -1099,7 +1106,7 @@ public class IpServerTest {
 
     private void assertNoAddressesNorRoutes(LinkProperties lp) {
         assertTrue(lp.getLinkAddresses().isEmpty());
-        assertTrue(lp.getRoutes().isEmpty());
+        assertRoutes(List.of(LINK_LOCAL_ROUTE), lp.getRoutes());
         // We also check that interface name is non-empty, because we should
         // never see an empty interface name in any LinkProperties update.
         assertFalse(TextUtils.isEmpty(lp.getInterfaceName()));
@@ -1127,94 +1134,41 @@ public class IpServerTest {
                 anyString());
     }
 
-    private void verifyNetworkAddRoute(InOrder inOrder, boolean useParcelMethods, int times)
+    private void verifyNetworkAddRoute(InOrder inOrder, int times)
             throws Exception {
-        if (useParcelMethods) {
-            inOrder.verify(mNetd, times(times)).networkAddRouteParcel(eq(INetd.LOCAL_NET_ID),
-                    argThat(routeInfo -> routeInfo != null && IFACE_NAME.equals(routeInfo.ifName)));
-            inOrder.verify(mNetd, never()).networkAddRoute(anyInt(), anyString(), anyString(),
-                    anyString());
-        } else {
-            inOrder.verify(mNetd, times(times)).networkAddRoute(eq(INetd.LOCAL_NET_ID),
-                    eq(IFACE_NAME), any(), any());
-            inOrder.verify(mNetd, never()).networkAddRouteParcel(anyInt(), any());
-        }
+        inOrder.verify(mNetd, times(times)).networkAddRouteParcel(eq(INetd.LOCAL_NET_ID),
+                argThat(routeInfo -> routeInfo != null && IFACE_NAME.equals(routeInfo.ifName)));
+        inOrder.verify(mNetd, never()).networkAddRoute(anyInt(), anyString(), anyString(),
+                anyString());
     }
 
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    @FeatureFlag(name = Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
     @Test
-    public void testTetheringNetworkAgent_tetheringAgentEnabled() throws Exception {
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_GLOBAL, true, true);
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_LOCAL, true, true);
+    public void testTetheringNetworkAgent() throws Exception {
+        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_GLOBAL);
+        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_LOCAL);
     }
 
-
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS)
-    @Test
-    public void testTetheringNetworkAgent_tetheringAgentDisabled() throws Exception {
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_GLOBAL, false, true);
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_LOCAL, false, true);
-    }
-
-    // todo(b/441359615) : remove the test while cleaning up flag USE_ROUTE_PARCEL_IPCS.
-    @IgnoreAfter(Build.VERSION_CODES.BAKLAVA)
-    @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS, enabled = false)
-    @Test
-    public void testTetheringNetworkAgent_UseRouteParcelDisabled_RouteMethodsCalled()
-            throws Exception {
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_GLOBAL, false, false);
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_LOCAL, false, false);
-    }
-
-    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
-    @FeatureFlag(name = USE_ROUTE_PARCEL_IPCS, enabled = false)
-    @Test
-    public void testTetheringNetworkAgent_postBaklava_RouteParcelMethodsCalled()
-            throws Exception {
-        // On Android versions post-Baklava, the implementation exclusively uses route parcel
-        // IPCs. As a result, the USE_ROUTE_PARCEL_IPCS feature flag is no longer checked and
-        // has no effect.
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_GLOBAL, false, true);
-        doTestTetheringNetworkAgent(CONNECTIVITY_SCOPE_LOCAL, false, true);
-    }
-
-    private void doTestTetheringNetworkAgent(int scope, boolean expectAgentEnabled,
-            boolean useRouteParcelIpcs) throws Exception {
+    private void doTestTetheringNetworkAgent(int scope) throws Exception {
         initStateMachine(TETHERING_USB);
 
         final InOrder inOrder = inOrder(mNetworkAgent, mNetd);
         dispatchCommand(IpServer.CMD_TETHER_REQUESTED, STATE_TETHERED,
                 0, createMockTetheringRequest(scope));
 
-        inOrder.verify(mNetworkAgent, expectAgentEnabled ? times(1) : never()).register();
+        inOrder.verify(mNetworkAgent, times(1)).register();
         inOrder.verify(mNetd, times(1)).tetherInterfaceAdd(anyString());
-        if (expectAgentEnabled) {
-            inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
-            verifyNeverNetworkAddRoute(inOrder);
-            inOrder.verify(mNetworkAgent, times(1)).sendLinkProperties(any());
-            inOrder.verify(mNetworkAgent, times(1)).markConnected();
-        } else {
-            inOrder.verify(mNetd, times(1)).networkAddInterface(anyInt(), anyString());
-            verifyNetworkAddRoute(inOrder, useRouteParcelIpcs, 2);
-            inOrder.verify(mNetworkAgent, never()).sendLinkProperties(any());
-            inOrder.verify(mNetworkAgent, never()).markConnected();
-        }
+        inOrder.verify(mNetd, never()).networkAddInterface(anyInt(), anyString());
+        verifyNeverNetworkAddRoute(inOrder);
+        inOrder.verify(mNetworkAgent, times(1)).sendLinkProperties(any());
+        inOrder.verify(mNetworkAgent, times(1)).markConnected();
 
         dispatchCommand(IpServer.CMD_TETHER_UNREQUESTED);
-        if (expectAgentEnabled) {
-            inOrder.verify(mNetworkAgent, times(1)).unregister();
-            inOrder.verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
-        } else {
-            inOrder.verify(mNetworkAgent, never()).unregister();
-            inOrder.verify(mNetd, times(1)).networkRemoveInterface(anyInt(), anyString());
-        }
+        inOrder.verify(mNetworkAgent, times(1)).unregister();
+        inOrder.verify(mNetd, never()).networkRemoveInterface(anyInt(), anyString());
     }
 
     // Verify if the registration failed, tethering can be gracefully shutdown.
-    @FeatureFlag(name = Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     @Test
     public void testTetheringNetworkAgent_registerThrows() throws Exception {
@@ -1237,7 +1191,6 @@ public class IpServerTest {
     }
 
     // Verify if the network creation failed, tethering can be gracefully shutdown.
-    @FeatureFlag(name = Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     @Test
     public void testTetheringNetworkAgent_netdThrows() throws Exception {
@@ -1259,7 +1212,6 @@ public class IpServerTest {
     }
 
     // Verify when IPv6 address update, set routes accordingly.
-    @FeatureFlag(name = Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     @Test
     public void testTetheringNetworkAgent_ipv6AddressUpdate() throws Exception {
@@ -1273,14 +1225,13 @@ public class IpServerTest {
         inOrder.verify(mNetd, never()).networkCreate(any());
         verifyNeverNetworkAddRoute(inOrder);
 
-        // Ipv6 link local route won't show up in the LinkProperties, so just
-        // verify ipv4 route.
         final ArgumentCaptor<LinkProperties> lpCaptor =
                 ArgumentCaptor.forClass(LinkProperties.class);
         inOrder.verify(mNetworkAgent).sendLinkProperties(lpCaptor.capture());
         final RouteInfo expectedIpv4Route = new RouteInfo(PrefixUtils.asIpPrefix(mTestAddress),
                 null, IFACE_NAME, RouteInfo.RTN_UNICAST);
-        assertRoutes(List.of(expectedIpv4Route), lpCaptor.getValue().getRoutes());
+        assertRoutes(List.of(LINK_LOCAL_ROUTE, expectedIpv4Route),
+                lpCaptor.getValue().getRoutes());
         assertEquals(IFACE_NAME, lpCaptor.getValue().getInterfaceName());
 
         inOrder.verify(mNetworkAgent).markConnected();
@@ -1297,16 +1248,96 @@ public class IpServerTest {
         verifyNeverNetworkAddRoute(inOrder);
         inOrder.verify(mNetworkAgent).sendLinkProperties(lpCaptor.capture());
 
-        // Expect one Ipv4 route, plus one Ipv6 route.
+        // Expect one Ipv4 route, plus one Ipv6 route and one link local route.
         final RouteInfo expectedIpv6Route = new RouteInfo(UPSTREAM_PREFIXES.toArray(
                 new IpPrefix[0])[0], null, IFACE_NAME, RouteInfo.RTN_UNICAST);
-        assertRoutes(List.of(expectedIpv4Route, expectedIpv6Route),
+        assertRoutes(List.of(LINK_LOCAL_ROUTE, expectedIpv4Route, expectedIpv6Route),
                 lpCaptor.getValue().getRoutes());
         assertEquals(IFACE_NAME, lpCaptor.getValue().getInterfaceName());
 
         dispatchCommand(IpServer.CMD_TETHER_UNREQUESTED);
         inOrder.verify(mNetworkAgent).unregister();
         inOrder.verify(mNetd, never()).networkDestroy(anyInt());
+    }
+
+    @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @Test
+    public void testSetNetworkAgentExternalGateway() throws Exception {
+        initStateMachine(TETHERING_WIFI_P2P);
+
+        final InOrder inOrder = inOrder(mDependencies, mNetworkAgent, mCallback);
+        dispatchCommand(IpServer.CMD_TETHER_REQUESTED, STATE_TETHERED,
+                0, createMockTetheringRequest(CONNECTIVITY_SCOPE_LOCAL, TETHERING_WIFI_P2P));
+
+        inOrder.verify(mDependencies).makeNetworkAgent(any(), any(), anyString(), anyInt(), any());
+        inOrder.verify(mNetworkAgent).register();
+
+        final ArgumentCaptor<LinkProperties> lpCaptor =
+                ArgumentCaptor.forClass(LinkProperties.class);
+        inOrder.verify(mNetworkAgent).sendLinkProperties(lpCaptor.capture());
+        final RouteInfo expectedIpv4Route = new RouteInfo(PrefixUtils.asIpPrefix(mTestAddress),
+                null, IFACE_NAME, RouteInfo.RTN_UNICAST);
+        assertRoutes(List.of(LINK_LOCAL_ROUTE, expectedIpv4Route),
+                lpCaptor.getValue().getRoutes());
+        assertTrue(lpCaptor.getValue().getDnsServers().isEmpty());
+
+        inOrder.verify(mNetworkAgent).markConnected();
+
+        // Set external gateway
+        final Inet4Address gateway = (Inet4Address) parseNumericAddress("192.168.49.1");
+        final RouteInfo expectedDefaultRoute = new RouteInfo(new IpPrefix("0.0.0.0/0"),
+                gateway, IFACE_NAME, RouteInfo.RTN_UNICAST);
+        setExternalGatewayAndVerifyNetworkAgentRecreated(inOrder, gateway, true /* isInternet */,
+                List.of(LINK_LOCAL_ROUTE, expectedIpv4Route, expectedDefaultRoute));
+
+        // Unchanged external gateway (same address)
+        mIpServer.setNetworkAgentExternalGateway(gateway);
+        mLooper.dispatchAll();
+        inOrder.verifyNoMoreInteractions();
+
+        // Unset external gateway
+        setExternalGatewayAndVerifyNetworkAgentRecreated(inOrder, null, false /* isInternet */,
+                List.of(LINK_LOCAL_ROUTE, expectedIpv4Route));
+    }
+
+    @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @Test
+    public void testSetNetworkAgentExternalGateway_GlobalScope() throws Exception {
+        initStateMachine(TETHERING_WIFI);
+
+        dispatchCommand(IpServer.CMD_TETHER_REQUESTED, STATE_TETHERED,
+                0, createMockTetheringRequest(CONNECTIVITY_SCOPE_GLOBAL));
+
+        verify(mDependencies).makeNetworkAgent(any(), any(), anyString(), anyInt(), any());
+
+        // Set external gateway should be ignored in global scope
+        final Inet4Address gateway = (Inet4Address) parseNumericAddress("192.168.49.1");
+        mIpServer.setNetworkAgentExternalGateway(gateway);
+        mLooper.dispatchAll();
+
+        verify(mDependencies, times(1)).makeNetworkAgent(any(), any(), anyString(),
+                anyInt(), any());
+    }
+
+    private void setExternalGatewayAndVerifyNetworkAgentRecreated(InOrder inOrder,
+            Inet4Address gateway, boolean expectedInternet,
+            List<RouteInfo> expectedRoutes) {
+        mIpServer.setNetworkAgentExternalGateway(gateway);
+        mLooper.dispatchAll();
+
+        final ArgumentCaptor<LinkProperties> lpCaptor =
+                ArgumentCaptor.forClass(LinkProperties.class);
+        inOrder.verify(mNetworkAgent).unregister();
+        inOrder.verify(mDependencies).makeNetworkAgent(any(), any(), anyString(), anyInt(),
+                lpCaptor.capture());
+        inOrder.verify(mNetworkAgent).register();
+        inOrder.verify(mNetworkAgent).markConnected();
+
+        assertRoutes(expectedRoutes, lpCaptor.getValue().getRoutes());
+        final List<InetAddress> expectedDns = gateway == null ? List.of() : List.of(gateway);
+        assertEquals(expectedDns, lpCaptor.getValue().getDnsServers());
+        assertEquals(expectedInternet, lpCaptor.getValue().hasIpv4DefaultRoute());
+        inOrder.verify(mCallback).updateLinkProperties(eq(mIpServer), any());
     }
 
     private void assertRoutes(List<RouteInfo> expectedRoutes, List<RouteInfo> actualRoutes) {
@@ -1384,4 +1415,62 @@ public class IpServerTest {
     public void testDadProxyUpdates_EnabledAfterR() throws Exception {
         checkDadProxyEnabled(true);
     }
+
+    @Test
+    public void testIsValidDownstreamAddress() throws Exception {
+        final InetAddress hostV6Addr = parseNumericAddress("2001:db8:1::1");
+        initTetheredStateMachine(TETHERING_WIFI, UPSTREAM_IFACE,
+                Set.of(new LinkAddress(hostV6Addr, 64)), false, DEFAULT_USING_BPF_OFFLOAD);
+
+        final InetAddress linkLocalV6 = parseNumericAddress("fe80::1");
+        final InetAddress multicastV6 = parseNumericAddress("ff02::1234");
+        final InetAddress loopbackV6 = parseNumericAddress("::1");
+        final InetAddress validClientV6 = parseNumericAddress("2001:db8:1::100");
+        final InetAddress unroutedV6 = parseNumericAddress("2001:db8:9999::1");
+
+        final InetAddress hostV4Addr = mIpServer.getAddress().getAddress();
+        final InetAddress linkLocalV4 = parseNumericAddress("169.254.1.1");
+        final InetAddress multicastV4 = parseNumericAddress("224.0.0.1");
+        final InetAddress loopbackV4 = parseNumericAddress("127.0.0.1");
+        final InetAddress validClientV4 = parseNumericAddress("192.168.42.100");
+        final InetAddress unroutedV4 = parseNumericAddress("8.8.8.8");
+
+        assertFalse(mIpServer.isValidDownstreamAddress(null, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(null, false));
+
+        // When adding (add = true):
+        // IPv6 tests
+        assertFalse(mIpServer.isValidDownstreamAddress(linkLocalV6, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(multicastV6, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(loopbackV6, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(hostV6Addr, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(unroutedV6, true));
+        assertTrue(mIpServer.isValidDownstreamAddress(validClientV6, true));
+
+        // IPv4 tests
+        assertFalse(mIpServer.isValidDownstreamAddress(linkLocalV4, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(multicastV4, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(loopbackV4, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(hostV4Addr, true));
+        assertFalse(mIpServer.isValidDownstreamAddress(unroutedV4, true));
+        assertTrue(mIpServer.isValidDownstreamAddress(validClientV4, true));
+
+        // When deleting (add = false), only null, link-local, multicast, and loopback are rejected.
+        // Addresses that no longer match LinkProperties (e.g. because the prefix was removed)
+        // or host addresses can still be cleaned up.
+        assertFalse(mIpServer.isValidDownstreamAddress(linkLocalV6, false));
+        assertFalse(mIpServer.isValidDownstreamAddress(multicastV6, false));
+        assertFalse(mIpServer.isValidDownstreamAddress(loopbackV6, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(hostV6Addr, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(unroutedV6, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(validClientV6, false));
+
+        assertFalse(mIpServer.isValidDownstreamAddress(linkLocalV4, false));
+        assertFalse(mIpServer.isValidDownstreamAddress(multicastV4, false));
+        assertFalse(mIpServer.isValidDownstreamAddress(loopbackV4, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(hostV4Addr, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(unroutedV4, false));
+        assertTrue(mIpServer.isValidDownstreamAddress(validClientV4, false));
+    }
 }
+

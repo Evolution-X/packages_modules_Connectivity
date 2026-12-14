@@ -17,7 +17,7 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
-cc_library_static {
+cc_library_shared {
     name: "libnet_utils_device_common_bpfjni",
     srcs: [
         "com_android_net_module_util_Bpf.cpp",
@@ -30,6 +30,7 @@ cc_library_static {
     ],
     shared_libs: [
         "liblog",
+        "libnativehelper",
         "libnativehelper_compat_libc++",
     ],
     whole_static_libs: [
@@ -40,7 +41,7 @@ cc_library_static {
         "-Werror",
         "-Wno-unused-parameter",
     ],
-    sdk_version: "current",
+    stl: "c++_shared",
     min_sdk_version: "apex_inherit",
     apex_available: [
         "com.android.tethering",

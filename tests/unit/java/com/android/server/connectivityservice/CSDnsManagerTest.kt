@@ -35,8 +35,13 @@ import com.android.testutils.ConnectivityModuleTest
 import com.android.testutils.DevSdkIgnoreRule
 import com.android.testutils.DevSdkIgnoreRunner
 import com.android.testutils.parcelingRoundTrip
+import com.android.tethering.flags.Flags.FLAG_FORCE_USE_QUICHE_0_17
+import com.android.tethering.flags.Flags.FLAG_FORCE_USE_QUICHE_0_24
+import com.android.tethering.flags.Flags.FLAG_USE_QUICHE_0_24
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -63,6 +68,10 @@ class CSDnsManagerTest : CSTest() {
             context,
             ConnectivitySettingsManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
         )
+        ConnectivitySettingsManager.setPrivateDnsHostname(
+            context,
+            PRIVATE_DNS_HOSTNAME
+        )
         val nc =
             defaultNc().apply {
                 addTransportType(TRANSPORT_WIFI)
@@ -85,11 +94,6 @@ class CSDnsManagerTest : CSTest() {
             assertEquals(DNS_ADDR, servers[0])
             assertTrue(tlsServers.isEmpty())
         }
-        with(assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))) {
-            assertEquals(agent.network.netId, netId)
-            assertEquals(DNS_ADDR, servers[0])
-            assertTrue(tlsServers.isEmpty())
-        }
         // Verify ACTION_CLEAR_DNS_CACHE broadcast.
         assertNotNull(clearDnsCacheIntent.get(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
@@ -104,9 +108,9 @@ class CSDnsManagerTest : CSTest() {
             assertEquals(agent.network.netId, netId)
             assertEquals(DNS_ADDR, servers[0])
             assertTrue(tlsServers.isEmpty())
+            assertEquals(PRIVATE_DNS_HOSTNAME, tlsName)
         }
-        // Verify ACTION_CLEAR_DNS_CACHE broadcast.
-        assertNotNull(clearDnsCacheIntent2.get(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        clearDnsCacheIntent2.assertNotReceived(SHORT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
 
         // Update LinkProperties to add a route which makes the TLS server reachable.
         // The DNS servers remain exactly the same.
@@ -118,12 +122,14 @@ class CSDnsManagerTest : CSTest() {
         val clearDnsCacheIntent3 = context.nextBroadcastIntent(ACTION_CLEAR_DNS_CACHE)
         agent.sendLinkProperties(lpWithRoute)
 
-        // TODO: b/465367823 - Verify DNS resolver receives a new configuration push due to the
-        // route change.
-        // Before the fix of b/465367823, this DNS configuration update would be skipped and the DNS
-        // cache is NOT cleared because the DNS servers didn't change.
-        assertNull(capturedResolverConfigs.poll(SHORT_TIMEOUT_MS))
-        clearDnsCacheIntent3.assertNotReceived(SHORT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        // Verify DNS resolver receives a new configuration push due to the route change.
+        with(assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))) {
+            assertEquals(agent.network.netId, netId)
+            assertEquals(DNS_ADDR, servers[0])
+            assertTrue(TLS_IP_ADDR in tlsServers)
+        }
+        // Verify ACTION_CLEAR_DNS_CACHE broadcast.
+        assertNotNull(clearDnsCacheIntent3.get(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
         return agent
     }
@@ -154,19 +160,158 @@ class CSDnsManagerTest : CSTest() {
             .setResolverConfiguration(any())
 
         val agent = setupNetworkWithDnsServerReachableAfterRouteUpdate(capturedResolverConfigs)
-        // notifyPrivateDnsConfigResolved
+
+        // notifyPrivateDnsConfigResolved, as the private DNS config is identical to the existing one,
+        // no new configuration push and no ACTION_CLEAR_DNS_CACHE broadcast is expected.
         val tlsIp = InetAddresses.parseNumericAddress(TLS_IP_ADDR)
         val privateDnsConfig = PrivateDnsConfig(PRIVATE_DNS_HOSTNAME, arrayOf(tlsIp))
         val clearDnsCacheIntent4 = context.nextBroadcastIntent(ACTION_CLEAR_DNS_CACHE)
         agent.nmCallbacks.notifyPrivateDnsConfigResolved(privateDnsConfig.toParcel())
+        assertNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))
+        clearDnsCacheIntent4.assertNotReceived(SHORT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    }
+    @ConnectivityModuleTest
+    @Test
+    fun testPrivateDnsConfigResolvedStale() {
+        val capturedResolverConfigs = ArrayTrackRecord<ResolverParamsParcel>().newReadHead()
+        doAnswer { inv ->
+                capturedResolverConfigs.add(inv.getArgument<ResolverParamsParcel>(0).copy())
+                null
+            }
+            .`when`(dnsResolver)
+            .setResolverConfiguration(any())
 
+        // The default on Android is opportunistic mode ("Automatic").
+        ConnectivitySettingsManager.setPrivateDnsMode(
+            context,
+            ConnectivitySettingsManager.PRIVATE_DNS_MODE_OPPORTUNISTIC,
+        )
+        ConnectivitySettingsManager.setPrivateDnsHostname(
+            context,
+            "ignored.example.com"
+        )
+        waitForIdle()
+
+        val nc = defaultNc().apply {
+            addTransportType(TRANSPORT_WIFI)
+            addCapability(NET_CAPABILITY_TRUSTED)
+            addCapability(NET_CAPABILITY_INTERNET)
+            addCapability(NET_CAPABILITY_NOT_SUSPENDED)
+        }
+        val lp = LinkProperties().apply {
+            interfaceName = "wlan0"
+            addDnsServer(InetAddresses.parseNumericAddress(DNS_ADDR))
+            addLinkAddress(LinkAddress(InetAddresses.parseNumericAddress(IPV4_ADDR), 24))
+            addRoute(RouteInfo(IpPrefix(DEFAULT_ROUTE_PREFIX), null, "wlan0"))
+        }
+        val agent = Agent(nc = nc, lp = lp)
+        agent.connect()
+
+        // Capture initial configuration push (opportunistic mode, but TLS
+        // server list is empty since it hasn't resolved yet).
         with(assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))) {
             assertEquals(agent.network.netId, netId)
             assertEquals(DNS_ADDR, servers[0])
+            assertTrue(tlsServers.isEmpty())
+        }
+
+        // In opportunistic mode, the resolver configuration is also updated with the opportunistic TLS servers.
+        with(assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))) {
+            assertEquals(agent.network.netId, netId)
+            assertEquals(DNS_ADDR, servers[0])
+            assertTrue(DNS_ADDR in tlsServers)
+        }
+
+        // Switch setting to strict mode.
+        ConnectivitySettingsManager.setPrivateDnsMode(
+            context,
+            ConnectivitySettingsManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
+        )
+        ConnectivitySettingsManager.setPrivateDnsHostname(
+            context,
+            "strict.example.com"
+        )
+
+        // CS receives the setting change and pushes config to dnsResolver.
+        // It should still have empty tlsServers as strict mode server has not been resolved.
+        // The mode change and hostname change trigger two resolver config updates.
+        // The first update has empty tlsName (or old hostname).
+        // The second update has strict.example.com tlsName.
+        // We only care about the second one.
+        val config = assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS) {
+            it.tlsName == "strict.example.com"
+        })
+        with(config) {
+            assertEquals(agent.network.netId, netId)
+            assertTrue(tlsServers.isEmpty())
+        }
+
+        // Simulate receiving a resolved private DNS config for opportunistic mode
+        // (which is now stale since setting is strict mode).
+        val tlsIp = InetAddresses.parseNumericAddress(TLS_IP_ADDR)
+        val staleConfig = PrivateDnsConfig(
+            ConnectivitySettingsManager.PRIVATE_DNS_MODE_OPPORTUNISTIC,
+            "",
+            arrayOf(tlsIp),
+            false,
+            "",
+            arrayOf(),
+            "",
+            -1
+        )
+        agent.nmCallbacks.notifyPrivateDnsConfigResolved(staleConfig.toParcel())
+
+        // The stale resolved config should be ignored, so no configuration push should occur.
+        assertNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))
+
+        // Send a resolved config matching the current strict mode settings.
+        val validConfig = PrivateDnsConfig(
+            ConnectivitySettingsManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME,
+            "strict.example.com",
+            arrayOf(tlsIp),
+            false,
+            "",
+            arrayOf(),
+            "",
+            -1
+        )
+        agent.nmCallbacks.notifyPrivateDnsConfigResolved(validConfig.toParcel())
+
+        // This one should be applied, triggering a resolver params push with the resolved TLS server.
+        with(assertNotNull(capturedResolverConfigs.poll(HANDLER_TIMEOUT_MS))) {
+            assertEquals(agent.network.netId, netId)
             assertEquals(TLS_IP_ADDR, tlsServers[0])
         }
-        // Verify ACTION_CLEAR_DNS_CACHE broadcast.
-        assertNotNull(clearDnsCacheIntent4.get(HANDLER_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun testIsQuiche024Enabled_forceFlags() {
+        // Default unforced: follows FLAG_USE_QUICHE_0_24
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_17, false)
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_24, false)
+        setFeatureEnabled(FLAG_USE_QUICHE_0_24, false)
+        assertFalse(deps.isQuiche024Enabled())
+
+        setFeatureEnabled(FLAG_USE_QUICHE_0_24, true)
+        assertTrue(deps.isQuiche024Enabled())
+
+        // Force 0.24 overrides read-write flag when false
+        setFeatureEnabled(FLAG_USE_QUICHE_0_24, false)
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_24, true)
+        assertTrue(deps.isQuiche024Enabled())
+
+        // Force 0.17 overrides read-write flag when true
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_24, false)
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_17, true)
+        setFeatureEnabled(FLAG_USE_QUICHE_0_24, true)
+        assertFalse(deps.isQuiche024Enabled())
+
+        // Both forced: throws IllegalStateException
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_24, true)
+        setFeatureEnabled(FLAG_FORCE_USE_QUICHE_0_17, true)
+        assertFailsWith<IllegalStateException> {
+            deps.isQuiche024Enabled()
+        }
     }
 }
 

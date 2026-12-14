@@ -965,7 +965,7 @@ public class MdnsServiceTypeClient {
                         listenerInfo.mDiscoveryOffloadInfo);
             }
         }
-        sharedLog.i(String.format(
+        sharedLog.log(String.format(
                 "Handled response; newInCache: %b, serviceBecomesComplete: %b, "
                         + "responseIsComplete: %b, nameDiscoveredCb: %d, foundCb: %d, "
                         + "updatedCb: %d, listeners: %d, serviceInfo: %s",
@@ -1098,8 +1098,8 @@ public class MdnsServiceTypeClient {
     private MdnsResponse makeResolveResponse(String resolveName) {
         final String[] instanceFullName = prependArray(
                 String.class, serviceTypeLabels, resolveName);
-        return new MdnsResponse(0L /* lastUpdateTime */, instanceFullName,
-                socketKey.getInterfaceIndex(), socketKey.getNetwork());
+        return new MdnsResponse.Builder(0L /* lastUpdateTime */, instanceFullName,
+                socketKey.getInterfaceIndex(), socketKey.getNetwork()).build();
     }
 
     private static boolean needSendDiscoveryQueries(

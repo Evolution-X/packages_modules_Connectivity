@@ -16,18 +16,23 @@
 
 package com.android.networkstack.tethering;
 
+import android.annotation.Hide;
 import android.annotation.Nullable;
 import android.app.usage.NetworkStatsManager;
 import android.bluetooth.BluetoothAdapter;
 import android.content.Context;
+import android.net.DnsResolverServiceManager;
+import android.net.IDnsResolver;
 import android.net.INetd;
 import android.net.connectivity.ConnectivityInternalApiUtil;
 import android.net.ip.IpServer;
+import android.net.resolv.unstable.IDnsResolverUnstable;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.RemoteException;
 import android.os.SystemProperties;
 import android.text.TextUtils;
 
@@ -45,9 +50,8 @@ import java.util.ArrayList;
 
 /**
  * Capture tethering dependencies, for injection.
- *
- * @hide
  */
+@Hide
 public abstract class TetheringDependencies {
     /**
      * Make the BpfCoordinator to be used by tethering.
@@ -192,5 +196,21 @@ public abstract class TetheringDependencies {
      */
     public boolean isTetheringWithSoftApConfigEnabled() {
         return SdkLevel.isAtLeastB();
+    }
+
+    /**
+     * Returns the DnsResolverUnstable interface.
+     */
+    public @NonNull IDnsResolverUnstable getDnsResolverUnstable(Context ctx, SharedLog log) {
+        final DnsResolverServiceManager dsm = ctx.getSystemService(DnsResolverServiceManager.class);
+        if (dsm == null) {
+            throw new IllegalStateException("Failed to retrieve DnsResolverServiceManager");
+        }
+        final IDnsResolver dnsResolver = IDnsResolver.Stub.asInterface(dsm.getService());
+        try {
+            return IDnsResolverUnstable.Stub.asInterface(dnsResolver.getUnstableInterface());
+        } catch (RemoteException e) {
+            throw new IllegalStateException("Failed to retrieve IDnsResolverUnstable", e);
+        }
     }
 }

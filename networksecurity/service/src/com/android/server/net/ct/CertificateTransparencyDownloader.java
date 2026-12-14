@@ -16,6 +16,8 @@
 
 package com.android.server.net.ct;
 
+import static com.android.server.net.ct.CertificateTransparencyLogger.CTLogListUpdateState.UNABLE_TO_READ_FILE;
+import static com.android.server.net.ct.Config.INSTALL_COMPLETE;
 import static com.android.server.net.ct.Config.TAG;
 
 import android.annotation.RequiresApi;
@@ -42,8 +44,6 @@ import java.util.Optional;
 /** Helper class to download certificate transparency log files. */
 @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
 class CertificateTransparencyDownloader extends BroadcastReceiver {
-
-    private static final Intent INSTALL_COMPLETE = new Intent(Config.INSTALL_COMPLETE_ACTION);
 
     private final DownloadHelper mDownloadHelper;
     private final SignatureVerifier mSignatureVerifier;
@@ -116,17 +116,20 @@ class CertificateTransparencyDownloader extends BroadcastReceiver {
 
         if (getPublicKeyDownloadId() == completedId) {
             handlePublicKeyDownloadCompleted(completedId);
+            mDownloadHelper.removeDownload(completedId);
             return;
         }
 
         for (CompatibilityVersion compatVersion : mCompatVersions) {
             if (getMetadataDownloadId(compatVersion) == completedId) {
                 handleMetadataDownloadCompleted(compatVersion, completedId);
+                mDownloadHelper.removeDownload(completedId);
                 return;
             }
 
             if (getContentDownloadId(compatVersion) == completedId) {
                 handleContentDownloadCompleted(context, compatVersion, completedId);
+                mDownloadHelper.removeDownload(completedId);
                 return;
             }
         }
@@ -185,22 +188,30 @@ class CertificateTransparencyDownloader extends BroadcastReceiver {
             return;
         }
 
-        LogListUpdateStatus updateStatus = mSignatureVerifier.verify(contentUri, metadataUri);
+        byte[] contentBytes;
+        try (InputStream inputStream = context.getContentResolver().openInputStream(contentUri)) {
+            contentBytes = inputStream.readAllBytes();
+        } catch (IOException e) {
+            Log.e(TAG, "Could not read new log list file", e);
+            mLogger.logCTLogListUpdateStateChangedEvent(
+                    LogListUpdateStatus.builder().setState(UNABLE_TO_READ_FILE).build());
+            return;
+        }
 
+        LogListUpdateStatus updateStatus = mSignatureVerifier.verify(contentBytes, metadataUri);
         if (!updateStatus.isSignatureVerified()) {
             Log.w(TAG, "Log list did not pass verification");
-
             mLogger.logCTLogListUpdateStateChangedEvent(updateStatus);
-
             return;
         }
 
-        try (InputStream inputStream = context.getContentResolver().openInputStream(contentUri)) {
-            updateStatus = compatVersion.install(inputStream, updateStatus.toBuilder());
+        LogListUpdateStatus.Builder statusBuilder = updateStatus.toBuilder();
+        try {
+            compatVersion.install(contentBytes, statusBuilder);
         } catch (IOException e) {
             Log.e(TAG, "Could not install new content", e);
-            return;
         }
+        updateStatus = statusBuilder.build();
 
         if (updateStatus.isLogListAvailable()) {
             context.sendBroadcast(INSTALL_COMPLETE);

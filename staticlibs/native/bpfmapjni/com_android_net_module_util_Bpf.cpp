@@ -15,23 +15,34 @@
  */
 
 #include <errno.h>
-#include <linux/pfkeyv2.h>
 #include <stdint.h>
 #include <sys/socket.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
+#include <nativehelper/JNIPlatformHelp.h>
 #include <nativehelper/ScopedLocalRef.h>
+#include <nativehelper/jni_macros.h>
 
 #include "nativehelper/scoped_primitive_array.h"
 #include "nativehelper/scoped_utf_chars.h"
 
 #include <android-base/unique_fd.h>
+#include <android/log.h>
+
 #include "BpfSyscallWrappers.h"
+#include "bpf/BpfRingbuf.h"
 #include "bpf/KernelUtils.h"
 
+#define TAG "bpfmapjni"
+
 namespace android {
+namespace bpf {
+
+static jclass bpfRingbufClass;
+static jmethodID onEventMethodID;
 
 using ::android::base::unique_fd;
+using ::android::base::Result;
 
 static jint com_android_net_module_util_BpfMap_nativeBpfFdGet(JNIEnv *env, jclass clazz,
         jstring path, jint mode, jint keySize, jint valueSize) {
@@ -40,16 +51,16 @@ static jint com_android_net_module_util_BpfMap_nativeBpfFdGet(JNIEnv *env, jclas
     unique_fd fd;
     switch (mode) {
       case 0:
-        fd.reset(bpf::mapRetrieveRW(pathname.c_str()));
+        fd.reset(mapRetrieveRW(pathname.c_str()));
         break;
       case BPF_F_RDONLY:
-        fd.reset(bpf::mapRetrieveRO(pathname.c_str()));
+        fd.reset(mapRetrieveRO(pathname.c_str()));
         break;
       case BPF_F_WRONLY:
-        fd.reset(bpf::mapRetrieveWO(pathname.c_str()));
+        fd.reset(mapRetrieveWO(pathname.c_str()));
         break;
       case BPF_F_RDONLY|BPF_F_WRONLY:
-        fd.reset(bpf::mapRetrieveExclusiveRW(pathname.c_str()));
+        fd.reset(mapRetrieveExclusiveRW(pathname.c_str()));
         break;
       default:
         errno = EINVAL;
@@ -61,13 +72,13 @@ static jint com_android_net_module_util_BpfMap_nativeBpfFdGet(JNIEnv *env, jclas
         return -1;
     }
 
-    if (bpf::isAtLeastKernelVersion(4, 14)) {
+    if (isAtLeastKernelVersion(4, 14)) {
         // These likely fail with -1 and set errno to EINVAL on <4.14
-        if (bpf::bpfGetFdKeySize(fd) != keySize) {
+        if (bpfGetFdKeySize(fd) != keySize) {
             jniThrowErrnoException(env, "nativeBpfFdGet KeySize", EBADFD);
             return -1;
         }
-        if (bpf::bpfGetFdValueSize(fd) != valueSize) {
+        if (bpfGetFdValueSize(fd) != valueSize) {
             jniThrowErrnoException(env, "nativeBpfFdGet ValueSize", EBADFD);
             return -1;
         }
@@ -76,15 +87,40 @@ static jint com_android_net_module_util_BpfMap_nativeBpfFdGet(JNIEnv *env, jclas
     return fd.release();
 }
 
-static void com_android_net_module_util_BpfMap_nativeWriteToMapEntry(JNIEnv *env, jobject self,
+// magic value for jni consumption, invalid from kernel point of view
+constexpr int BPF_INSERT_OR_REPLACE = 3;
+
+static jboolean com_android_net_module_util_BpfMap_nativeWriteToMapEntry(JNIEnv *env, jobject self,
         jint fd, jbyteArray key, jbyteArray value, jint flags) {
     ScopedByteArrayRO keyRO(env, key);
     ScopedByteArrayRO valueRO(env, value);
 
-    int ret = bpf::writeToMapEntry(static_cast<int>(fd), keyRO.get(), valueRO.get(),
+    if (flags == BPF_INSERT_OR_REPLACE) {
+        int ret = writeToMapEntry(static_cast<int>(fd), keyRO.get(), valueRO.get(), BPF_NOEXIST);
+        if (ret == 0) return true;   // insert succeeded
+        if (errno != EEXIST) {
+            jniThrowErrnoException(env, "nativeWriteToMapEntry", errno);
+            return false;
+        }
+        ret = writeToMapEntry(static_cast<int>(fd), keyRO.get(), valueRO.get(), BPF_EXIST);
+        if (ret == 0) return false;  // replace succeeded
+        if (errno != ENOENT) {
+            jniThrowErrnoException(env, "nativeWriteToMapEntry", errno);
+            return false;
+        }
+        return false;  // pretend replace succeeded (delete race)
+    }
+
+    int ret = writeToMapEntry(static_cast<int>(fd), keyRO.get(), valueRO.get(),
             static_cast<int>(flags));
 
-    if (ret) jniThrowErrnoException(env, "nativeWriteToMapEntry", errno);
+    if (ret == 0) return true;
+
+    if (flags == BPF_NOEXIST && errno == EEXIST) return false;
+    if (flags == BPF_EXIST && errno == ENOENT) return false;
+
+    jniThrowErrnoException(env, "nativeWriteToMapEntry", errno);
+    return false;
 }
 
 static jboolean throwIfNotEnoent(JNIEnv *env, const char* functionName, int ret, int err) {
@@ -100,7 +136,7 @@ static jboolean com_android_net_module_util_BpfMap_nativeDeleteMapEntry(JNIEnv *
 
     // On success, zero is returned.  If the element is not found, -1 is returned and errno is set
     // to ENOENT.
-    int ret = bpf::deleteMapEntry(static_cast<int>(fd), keyRO.get());
+    int ret = deleteMapEntry(static_cast<int>(fd), keyRO.get());
 
     return throwIfNotEnoent(env, "nativeDeleteMapEntry", ret, errno);
 }
@@ -115,10 +151,10 @@ static jboolean com_android_net_module_util_BpfMap_nativeGetNextMapKey(JNIEnv *e
     int ret;
     if (key == nullptr) {
         // Called by getFirstKey. Find the first key in the map.
-        ret = bpf::getNextMapKey(static_cast<int>(fd), nullptr, nextKeyRW.get());
+        ret = getNextMapKey(static_cast<int>(fd), nullptr, nextKeyRW.get());
     } else {
         ScopedByteArrayRO keyRO(env, key);
-        ret = bpf::getNextMapKey(static_cast<int>(fd), keyRO.get(), nextKeyRW.get());
+        ret = getNextMapKey(static_cast<int>(fd), keyRO.get(), nextKeyRW.get());
     }
 
     return throwIfNotEnoent(env, "nativeGetNextMapKey", ret, errno);
@@ -131,18 +167,14 @@ static jboolean com_android_net_module_util_BpfMap_nativeFindMapEntry(JNIEnv *en
 
     // If an element is found, the operation returns zero and stores the element's value into
     // "value".  If no element is found, the operation returns -1 and sets errno to ENOENT.
-    int ret = bpf::findMapEntry(static_cast<int>(fd), keyRO.get(), valueRW.get());
+    int ret = findMapEntry(static_cast<int>(fd), keyRO.get(), valueRW.get());
 
     return throwIfNotEnoent(env, "nativeFindMapEntry", ret, errno);
 }
 
 static jint com_android_net_module_util_BpfMap_nativeSynchronizeKernelRCU(JNIEnv *env,
                                                                           jclass clazz) {
-    const int pfSocket = socket(AF_KEY, SOCK_RAW | SOCK_CLOEXEC, PF_KEY_V2);
-    if (pfSocket < 0) return -errno;
-    // On Linux close() will always close the fd, any error it returns is a previous pending error.
-    if (close(pfSocket)) return -errno;  // in practice cannot fail
-    return 0;
+    return synchronizeKernelRCU();
 }
 
 static jint com_android_net_module_util_BpfBitmap_nativeGet(jint fd, jint index) {
@@ -154,7 +186,7 @@ static jint com_android_net_module_util_BpfBitmap_nativeGet(jint fd, jint index)
 
     // findMapEntry returns 0 on success, -1 on error.
     // If the entry does not exist, it's not an error, the value is just 0.
-    if (bpf::findMapEntry(fd, &key, &value) && errno != ENOENT) return -errno;
+    if (findMapEntry(fd, &key, &value) && errno != ENOENT) return -errno;
 
     return (value >> subkey) & 1;
 }
@@ -167,7 +199,7 @@ static jint com_android_net_module_util_BpfBitmap_nativeSet(jint fd, jint index,
     uint64_t value = 0;
 
     // Read the existing value. It's okay if it doesn't exist, value will be 0.
-    if (bpf::findMapEntry(fd, &key, &value) && errno != ENOENT) return -errno;
+    if (findMapEntry(fd, &key, &value) && errno != ENOENT) return -errno;
 
     const uint64_t mask = 1uLL << subkey;
     if (set) {
@@ -177,7 +209,7 @@ static jint com_android_net_module_util_BpfBitmap_nativeSet(jint fd, jint index,
     }
 
     // Write the updated value back. BPF_ANY will create or update as needed.
-    if (bpf::writeToMapEntry(fd, &key, &value, BPF_ANY)) return -errno;
+    if (writeToMapEntry(fd, &key, &value, BPF_ANY)) return -errno;
 
     return 0;
 }
@@ -187,19 +219,19 @@ static jint com_android_net_module_util_BpfBitmap_nativeSet(jint fd, jint index,
  */
 static const JNINativeMethod gBpfMapMethods[] = {
     /* name, signature, funcPtr */
-    { "nativeBpfFdGet", "(Ljava/lang/String;III)I",
-        (void*) com_android_net_module_util_BpfMap_nativeBpfFdGet },
-    { "nativeWriteToMapEntry", "(I[B[BI)V",
-        (void*) com_android_net_module_util_BpfMap_nativeWriteToMapEntry },
-    { "nativeDeleteMapEntry", "(I[B)Z",
-        (void*) com_android_net_module_util_BpfMap_nativeDeleteMapEntry },
-    { "nativeGetNextMapKey", "(I[B[B)Z",
-        (void*) com_android_net_module_util_BpfMap_nativeGetNextMapKey },
-    { "nativeFindMapEntry", "(I[B[B)Z",
-        (void*) com_android_net_module_util_BpfMap_nativeFindMapEntry },
-    { "nativeSynchronizeKernelRCU", "()I",
-        (void*) com_android_net_module_util_BpfMap_nativeSynchronizeKernelRCU },
-
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeBpfFdGet", com_android_net_module_util_BpfMap_nativeBpfFdGet),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeWriteToMapEntry", com_android_net_module_util_BpfMap_nativeWriteToMapEntry),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeDeleteMapEntry", com_android_net_module_util_BpfMap_nativeDeleteMapEntry),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeGetNextMapKey", com_android_net_module_util_BpfMap_nativeGetNextMapKey),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeFindMapEntry", com_android_net_module_util_BpfMap_nativeFindMapEntry),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeSynchronizeKernelRCU",
+            com_android_net_module_util_BpfMap_nativeSynchronizeKernelRCU),
 };
 
 int register_com_android_net_module_util_BpfMap(JNIEnv* env, char const* class_name) {
@@ -208,14 +240,138 @@ int register_com_android_net_module_util_BpfMap(JNIEnv* env, char const* class_n
 
 static const JNINativeMethod gBpfBitmapMethods[] = {
     /* name, signature, funcPtr */
-    // CriticalNative
-    { "nativeGet", "(II)I", (void*)com_android_net_module_util_BpfBitmap_nativeGet },
-    // CriticalNative
-    { "nativeSet", "(IIZ)I", (void*)com_android_net_module_util_BpfBitmap_nativeSet },
+    MAKE_JNI_CRITICAL_NATIVE_METHOD_AUTOSIG(
+            "nativeGet", com_android_net_module_util_BpfBitmap_nativeGet),
+    MAKE_JNI_CRITICAL_NATIVE_METHOD_AUTOSIG(
+            "nativeSet", com_android_net_module_util_BpfBitmap_nativeSet),
 };
 
 int register_com_android_net_module_util_BpfBitmap(JNIEnv* env, char const* class_name) {
     return jniRegisterNativeMethods(env, class_name, gBpfBitmapMethods, NELEM(gBpfBitmapMethods));
 }
 
+// BpfRingbufWithPointer extends BpfRingbufSized to publicly expose direct
+// access to the mmap'd ring buffer data pointer, buffer size, and underlying
+// file descriptor. This is used by JNI wrappers in BpfRingbuf.java
+// and low-level consumers requiring zero-copy buffer access or looper integration.
+class BpfRingbufWithPointer : public BpfRingbufSizedTemplate<BpfRingbufWithPointer> {
+  friend class BpfRingbufSizedTemplate<BpfRingbufWithPointer>;
+
+ public:
+  BpfRingbufWithPointer(const char* path, size_t value_size)
+      : BpfRingbufSizedTemplate(path, value_size) {}
+
+  using BpfRingbufSizedTemplate::dataPtr;
+  using BpfRingbufSizedTemplate::dataSize;
+
+  int getRingFd() const { return mRingFd.get(); }
+
+ protected:
+  explicit BpfRingbufWithPointer(size_t value_size) : BpfRingbufSizedTemplate(value_size) {}
+};
+
+static jlong com_android_net_module_util_BpfRingbuf_nativeInit(JNIEnv *env, jclass clazz,
+                                                               jstring path, jint valueSize) {
+    ScopedUtfChars pathname(env, path);
+
+    auto result = BpfRingbufWithPointer::Create(pathname.c_str(), valueSize);
+    if (!result.ok()) {
+        jniThrowErrnoException(env, "BpfRingbufWithPointer::Create", result.error().code());
+        return 0;
+    }
+
+    return reinterpret_cast<jlong>(result.value().release());
+}
+
+static void com_android_net_module_util_BpfRingbuf_nativeFree(JNIEnv *env, jclass clazz,
+                                                              jlong nativeContext) {
+    delete reinterpret_cast<BpfRingbufWithPointer *>(nativeContext);
+}
+
+// Returns a non-owning java.io.FileDescriptor referencing the underlying ring buffer FD.
+// Ownership of the descriptor remains with the native BpfRingbufWithPointer (unique_fd),
+// which will close it when deleted in nativeFree().
+static jobject com_android_net_module_util_BpfRingbuf_nativeGetFileDescriptor(JNIEnv *env,
+                                                                              jclass clazz,
+                                                                              jlong nativeContext) {
+    return jniCreateFileDescriptor(
+            env, reinterpret_cast<BpfRingbufWithPointer *>(nativeContext)->getRingFd());
+}
+
+static void com_android_net_module_util_BpfRingbuf_nativeConsumeAll(JNIEnv *env, jobject thiz,
+                                                                    jlong nativeContext) {
+    BpfRingbufWithPointer *rb = reinterpret_cast<BpfRingbufWithPointer *>(nativeContext);
+    const uint8_t *dataBase = reinterpret_cast<const uint8_t *>(rb->dataPtr());
+
+    auto callback = [&](const void *data) {
+        if (env->ExceptionCheck()) return;
+
+        uint64_t offset = reinterpret_cast<const uint8_t *>(data) - dataBase;
+        if (offset > INT32_MAX) {
+            jniThrowException(env, "java/lang/IndexOutOfBoundsException",
+                              "ring buffer offset exceeds INT32_MAX");
+            return;
+        }
+        env->CallVoidMethod(thiz, onEventMethodID, static_cast<jint>(offset));
+    };
+
+    auto result = rb->ConsumeAll(callback);
+    if (env->ExceptionCheck()) return;
+
+    if (!result.ok()) {
+        jniThrowErrnoException(env, "ConsumeAll", result.error().code());
+    }
+}
+
+static jobject com_android_net_module_util_BpfRingbuf_nativeGetBuffer(JNIEnv *env, jclass clazz,
+                                                                      jlong nativeContext) {
+    BpfRingbufWithPointer *rb = reinterpret_cast<BpfRingbufWithPointer *>(nativeContext);
+
+    // const_cast because dataPtr is const, but JNI cannot create read-only ByteBuffers.
+    // The buffer we create here is immediately turned into a readonly buffer by the caller.
+    return env->NewDirectByteBuffer(const_cast<void *>(rb->dataPtr()), rb->dataSize());
+}
+
+static jboolean com_android_net_module_util_BpfRingbuf_nativeDiscard(JNIEnv *env, jclass clazz,
+                                                                     jlong nativeContext) {
+    return reinterpret_cast<BpfRingbufWithPointer *>(nativeContext)->discard();
+}
+
+static const JNINativeMethod gBpfRingbufMethods[] = {
+    /* name, signature, funcPtr */
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeInit", com_android_net_module_util_BpfRingbuf_nativeInit),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeFree", com_android_net_module_util_BpfRingbuf_nativeFree),
+    MAKE_JNI_NATIVE_METHOD(
+            "nativeGetFileDescriptor", "(J)Ljava/io/FileDescriptor;",
+            com_android_net_module_util_BpfRingbuf_nativeGetFileDescriptor),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeDiscard", com_android_net_module_util_BpfRingbuf_nativeDiscard),
+    MAKE_JNI_NATIVE_METHOD(
+            "nativeGetBuffer", "(J)Ljava/nio/ByteBuffer;",
+            com_android_net_module_util_BpfRingbuf_nativeGetBuffer),
+    MAKE_JNI_NATIVE_METHOD_AUTOSIG(
+            "nativeConsumeAll", com_android_net_module_util_BpfRingbuf_nativeConsumeAll),
+};
+
+int register_com_android_net_module_util_BpfRingbuf(JNIEnv *env, char const *class_name) {
+    jclass clazz = env->FindClass(class_name);
+    if (!clazz) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "%s: could not find %s", __func__, class_name);
+        return JNI_ERR;
+    }
+    bpfRingbufClass = reinterpret_cast<jclass>(env->NewGlobalRef(clazz));
+
+    onEventMethodID = env->GetMethodID(bpfRingbufClass, "onEvent", "(I)V");
+    if (!onEventMethodID) {
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "%s: could not find %s.%s", __func__,
+                            class_name, "onEvent");
+        return JNI_ERR;
+    }
+
+    return jniRegisterNativeMethods(env, class_name, gBpfRingbufMethods, NELEM(gBpfRingbufMethods));
+}
+
+}; // namespace bpf
 }; // namespace android

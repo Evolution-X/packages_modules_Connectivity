@@ -69,46 +69,17 @@ filegroup {
     ],
 }
 
-// The net-utils-device-common-bpf library requires the callers to contain
-// net-utils-device-common-struct-base.
-java_library {
-    name: "net-utils-device-common-bpf",
-    srcs: [
-        "device/com/android/net/module/util/BpfBitmap.java",
-        "device/com/android/net/module/util/BpfDump.java",
-        "device/com/android/net/module/util/BpfMap.java",
-        "device/com/android/net/module/util/BpfUtils.java",
-        "device/com/android/net/module/util/IBpfMap.java",
-        "device/com/android/net/module/util/JniUtil.java",
-        "device/com/android/net/module/util/SingleWriterBpfMap.java",
-        "device/com/android/net/module/util/TcUtils.java",
-    ],
-    sdk_version: "module_current",
-    min_sdk_version: "apex_inherit",
-    visibility: [
-        "//packages/modules/Connectivity:__subpackages__",
-        "//packages/modules/NetworkStack:__subpackages__",
-    ],
-    libs: [
-        "androidx.annotation_annotation",
-        "framework-connectivity.stubs.module_lib",
-        "net-utils-device-common-struct-base",
-    ],
-    apex_available: [
-        "com.android.tethering",
-        "//apex_available:platform",
-    ],
-    lint: {
-        strict_updatability_linting: true,
-        error_checks: ["NewApi"],
-    },
-}
-
 java_library {
     name: "net-utils-device-common-struct-base",
     srcs: [
+        "device/com/android/net/module/util/Bool.java",
+        "device/com/android/net/module/util/IBlob.java",
         "device/com/android/net/module/util/LegacyStruct.java",
+        "device/com/android/net/module/util/S32.java",
+        "device/com/android/net/module/util/S64.java",
         "device/com/android/net/module/util/Struct.java",
+        "device/com/android/net/module/util/U32.java",
+        "device/com/android/net/module/util/U8.java",
     ],
     sdk_version: "module_current",
     min_sdk_version: "31",
@@ -392,6 +363,8 @@ java_library {
     srcs: [
         "device/com/android/net/module/util/FdEventsReader.java",
         "device/com/android/net/module/util/HandlerUtils.java",
+        "device/com/android/net/module/util/ModuleFlagProvider.java",
+        "device/com/android/net/module/util/OsNoThrowCompat.java",
         "device/com/android/net/module/util/SharedLog.java",
         "framework/com/android/net/module/util/BitUtils.java",
         "framework/com/android/net/module/util/ByteUtils.java",
@@ -428,9 +401,8 @@ java_library {
         "framework-annotations-lib",
         "framework-configinfrastructure.stubs.module_lib",
         "framework-connectivity.stubs.module_lib",
-    ],
-    static_libs: [
-        "net-utils-framework-common",
+        "framework-connectivity-t.stubs.module_lib",
+        "framework-location.stubs.module_lib",
     ],
     lint: {
         strict_updatability_linting: true,
@@ -492,6 +464,7 @@ java_library {
         "//packages/modules/Connectivity/thread/service",
         "//packages/modules/Connectivity/thread/tests/integration",
         "//packages/modules/Connectivity/staticlibs/tests/unit",
+        "//packages/modules/Connectivity/Tethering:__subpackages__",
     ],
 }
 
@@ -612,6 +585,9 @@ java_library {
     srcs: [":net-utils-framework-ipsec-common-srcs"],
     libs: [
         "androidx.annotation_annotation",
+
+        // Needed for android.annotation.Hide
+        "framework-annotations-lib",
     ],
     visibility: [
         "//packages/modules/IPsec",
@@ -625,17 +601,24 @@ java_library {
 filegroup {
     name: "net-utils-framework-connectivity-srcs",
     srcs: [
+        ":net-utils-framework-common-srcs",
         "device/com/android/net/module/util/BpfBitmap.java",
         "device/com/android/net/module/util/BpfDump.java",
         "device/com/android/net/module/util/BpfMap.java",
+        "device/com/android/net/module/util/BpfRingbuf.java",
         "device/com/android/net/module/util/BpfUtils.java",
+        "device/com/android/net/module/util/Bool.java",
+        "device/com/android/net/module/util/IBlob.java",
         "device/com/android/net/module/util/IBpfMap.java",
         "device/com/android/net/module/util/JniUtil.java",
         "device/com/android/net/module/util/LegacyStruct.java",
+        "device/com/android/net/module/util/S32.java",
+        "device/com/android/net/module/util/S64.java",
         "device/com/android/net/module/util/SingleWriterBpfMap.java",
         "device/com/android/net/module/util/Struct.java",
+        "device/com/android/net/module/util/U32.java",
+        "device/com/android/net/module/util/U8.java",
         "device/com/android/net/module/util/TcUtils.java",
-        "framework/com/android/net/module/util/HexDump.java",
     ],
     visibility: ["//visibility:private"],
 }
@@ -695,11 +678,15 @@ java_library {
     apex_available: ["com.android.wifi"],
 }
 
-genrule {
-    name: "statslog-framework-connectivity-java-gen",
-    tools: ["stats-log-api-gen"],
-    cmd: "$(location stats-log-api-gen) --java $(out) --module connectivity --javaPackage com.android.net.module.util --javaClass FrameworkConnectivityStatsLog",
-    out: ["com/android/net/module/util/FrameworkConnectivityStatsLog.java"],
+java_stats_log_library {
+    name: "statslog-framework-connectivity",
+    module_name: "connectivity",
+    package_name: "com.android.net.module.util",
+    class_name: "FrameworkConnectivityStatsLog",
+    sdk_version: "module_current",
+    libs: ["framework-statsd.stubs.module_lib"],
+    min_sdk_version: "31",
+    apex_available: ["com.android.tethering"],
 }
 
 java_library {
@@ -736,6 +723,9 @@ java_library {
     ],
     libs: [
         "androidx.annotation_annotation",
+
+        // Needed for android.annotation.Hide
+        "framework-annotations-lib",
     ],
     visibility: [
         // TODO: b/374174952 Clean up the paths when the VCN

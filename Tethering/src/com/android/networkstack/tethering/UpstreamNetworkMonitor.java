@@ -28,7 +28,9 @@ import static android.net.NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN;
 import static android.net.NetworkCapabilities.TRANSPORT_CELLULAR;
+import static android.net.NetworkCapabilities.TRANSPORT_TEST;
 
+import android.annotation.Hide;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.ConnectivityManager.NetworkCallback;
@@ -80,9 +82,8 @@ import java.util.Set;
  * All callback methods are run on the same thread as the specified target
  * state machine.  This class does not require locking when accessed from this
  * thread.  Access from other threads is not advised.
- *
- * @hide
  */
+@Hide
 public class UpstreamNetworkMonitor {
     private static final String TAG = UpstreamNetworkMonitor.class.getSimpleName();
     private static final boolean DBG = false;
@@ -596,6 +597,25 @@ public class UpstreamNetworkMonitor {
             if (mCallbackType == CALLBACK_LISTEN_UPSTREAM) {
                 recomputeLocalPrefixes();
             }
+
+            maybeReevaluateUpstreamForTest(network);
+        }
+
+        private void maybeReevaluateUpstreamForTest(Network network) {
+            if (mCallbackType != CALLBACK_LISTEN_UPSTREAM) return;
+
+            // If not preferring test networks, don't re-evaluate (use regular upstream selection).
+            if (!mPreferTestNetworks) return;
+
+            // Static analysis can't tell that ns.networkCapabilities is never null.
+            final UpstreamNetworkState ns = mNetworkMap.get(network);
+            final boolean isTestNetwork = ns != null && ns.networkCapabilities != null
+                    && ns.networkCapabilities.hasTransport(TRANSPORT_TEST);
+
+            // Any time a test network connects, re-run upstream selection.
+            // There is no need to re-run it when a test network disconnects, because handleLost
+            // will send an EVENT_ON_LOST, which will trigger upstream selection.
+            if (isTestNetwork) reevaluateUpstreamForTest();
         }
 
         @Override
@@ -759,7 +779,17 @@ public class UpstreamNetworkMonitor {
 
     /** Set test network as preferred upstream. */
     public void setPreferTestNetworks(boolean prefer) {
+        if (prefer == mPreferTestNetworks) return;
         mPreferTestNetworks = prefer;
+        reevaluateUpstreamForTest();
+    }
+
+    /** Forces Tethering to perform upstream selection again. */
+    private void reevaluateUpstreamForTest() {
+        // TODO: This is not the right message to use, but it does run the necessary code.
+        // TODO: Consolidate tethering upstream selection to a simple state machine that just
+        // picks, in order a) test networks, b) DUN if enabled, c) default Internet network.
+        mEventListener.onUpstreamEvent(EVENT_DEFAULT_SWITCHED, null);
     }
 
     /** An interface to notify upstream network changes. */

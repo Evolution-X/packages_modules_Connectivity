@@ -91,10 +91,9 @@ import com.android.net.module.util.ConnectivitySettingsUtils.getPrivateDnsModeAs
 import com.android.net.module.util.ConnectivitySettingsUtils.setNetworkAvoidBadWifiSetting
 import com.android.net.module.util.ConnectivitySettingsUtils.setNetworkLegacyGlobalAvoidBadWifiSetting
 import com.android.testutils.ConnectivityModuleTest
-import com.android.testutils.DevSdkIgnoreRule
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo
 import com.android.testutils.DevSdkIgnoreRunner
-import com.android.testutils.com.android.testutils.CarrierConfigRule
+import com.android.testutils.CarrierConfigRule
 import java.time.Duration
 import java.util.Objects
 import junit.framework.Assert.assertEquals
@@ -191,6 +190,7 @@ class ConnectivitySettingsManagerTest {
     ) {
         // Override carrier config to ignore entitlement check.
         val bundle = PersistableBundle()
+        bundle.putBoolean(CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL, true)
 
         avoidBadWifi?.let { value ->
             bundle.putBoolean(CarrierConfigManager.KEY_AVOID_BAD_WIFI_BOOL, value)
@@ -205,9 +205,6 @@ class ConnectivitySettingsManagerTest {
 
     @get:Rule
     val mCarrierConfigRule: CarrierConfigRule = CarrierConfigRule()
-
-    @get:Rule
-    val ignoreRule = DevSdkIgnoreRule()
 
     @get:Rule
     val checkFlagsRule: CheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()!!

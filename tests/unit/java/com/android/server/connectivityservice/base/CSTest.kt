@@ -25,6 +25,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.content.pm.UserInfo
 import android.content.res.Resources
@@ -55,8 +56,8 @@ import android.net.ProxyInfo
 import android.net.Uri
 import android.net.connectivity.ConnectivityCompatChanges.ENABLE_MATCH_LOCAL_NETWORK
 import android.net.networkstack.NetworkStackClientBase
-import android.net.platform.flags.Flags.FLAG_CONNECTIVITY_SERVICE_MODIFY_QDISC_CLSACT
 import android.os.BatteryStatsManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -69,24 +70,24 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.testing.TestableContext
 import android.util.Range
-import android.util.SparseArray
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.internal.app.IBatteryStats
 import com.android.internal.util.test.BroadcastInterceptingContext
 import com.android.internal.util.test.FakeSettingsProvider
 import com.android.metrics.DefaultNetworkRematchMetrics
 import com.android.metrics.SatelliteCoarseUsageMetricsCollector
-import com.android.metrics.SatisfiedByLocalNetworkMetrics
 import com.android.modules.utils.build.SdkLevel
 import com.android.net.module.util.ArrayTrackRecord
 import com.android.net.module.util.SharedLog
 import com.android.net.module.util.netlink.NetlinkMessage
+import com.android.server.TestableObserver.SettingsChange
 import com.android.server.connectivity.AppOptInDefaultNetworkController
 import com.android.server.connectivity.AppOptInDefaultNetworkPolicy
 import com.android.server.connectivity.AutomaticOnOffKeepaliveTracker
 import com.android.server.connectivity.CarrierPrivilegeAuthenticator
 import com.android.server.connectivity.ClatCoordinator
 import com.android.server.connectivity.ConnectivityFlags
+import com.android.server.connectivity.DnsManager
 import com.android.server.connectivity.IProxyTracker
 import com.android.server.connectivity.InterfaceTracker
 import com.android.server.connectivity.LocalNetEventListener
@@ -97,13 +98,25 @@ import com.android.server.connectivity.NetworkAgentInfo
 import com.android.server.connectivity.NetworkRequestStateStatsMetrics
 import com.android.server.connectivity.PermissionMonitor
 import com.android.server.connectivity.QuicConnectionCloser
+import com.android.server.connectivity.TcpMetricsLogger
+import com.android.server.connectivity.proxy.MultiPacProxyInstalledListener
+import com.android.server.connectivity.proxy.MultiProxyTracker
+import com.android.server.connectivity.proxy.PacCoordinator
 import com.android.testutils.ContentResolverWithFakeSettingsProvider
+import com.android.testutils.DevSdkIgnoreRule
 import com.android.testutils.visibleOnHandlerThread
 import com.android.testutils.waitForIdle
 import com.android.tethering.flags.Flags.FLAG_ENABLE_MULTI_PROXY_SYSTEM
+import com.android.tethering.flags.Flags.FLAG_FORCE_USE_QUICHE_0_17
+import com.android.tethering.flags.Flags.FLAG_FORCE_USE_QUICHE_0_24
+import com.android.tethering.flags.Flags.FLAG_L4S_AUTOMATIC_MODE
+import com.android.tethering.flags.Flags.FLAG_MULTI_PRIVATE_DNS_CONFIG
+import com.android.tethering.flags.Flags.FLAG_USE_NEW_DNS_PROXY
+import com.android.tethering.flags.Flags.FLAG_USE_QUICHE_0_24
 import com.android.tethering.mainline.beta.Flags.FLAG_QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.util.Collections
 import java.util.Enumeration
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -121,9 +134,12 @@ import org.junit.Rule
 import org.junit.rules.TestName
 import org.mockito.AdditionalAnswers.delegatesTo
 import org.mockito.ArgumentMatchers.anyInt
+import org.mockito.ArgumentMatchers.anyString
+import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.verify
 
 internal const val HANDLER_TIMEOUT_MS = 2_000L
 internal const val HANDLER_SHORT_TIMEOUT_MS = 100L
@@ -135,13 +151,6 @@ internal val LOCAL_IPV4_ADDRESS = InetAddresses.parseNumericAddress("192.0.2.1")
 open class FromS<Type>(val value: Type)
 
 internal const val VERSION_UNMOCKED = -1
-internal const val VERSION_S = 2
-internal const val VERSION_T = 3
-internal const val VERSION_U = 4
-internal const val VERSION_V = 5
-internal const val VERSION_B = 6
-internal const val VERSION_25Q4 = 7
-internal const val VERSION_MAX = VERSION_25Q4
 
 internal const val CALLING_UID_UNMOCKED = Process.INVALID_UID
 
@@ -168,6 +177,9 @@ open class CSTest {
     @get:Rule
     val testNameRule = TestName()
 
+    @get:Rule
+    val devSdkIgnoreRule = DevSdkIgnoreRule()
+
     companion object {
         val CSTestExecutor = Executors.newSingleThreadExecutor()
     }
@@ -187,22 +199,20 @@ open class CSTest {
         it[ConnectivityFlags.NO_REMATCH_ALL_REQUESTS_ON_REGISTER] = true
         it[ConnectivityService.KEY_DESTROY_FROZEN_SOCKETS_VERSION] = true
         it[ConnectivityService.ALLOW_SYSUI_CONNECTIVITY_REPORTS] = true
-        it[ConnectivityService.ALLOW_SATALLITE_NETWORK_FALLBACK] = true
         it[ConnectivityFlags.INGRESS_TO_VPN_ADDRESS_FILTERING] = true
-        it[ConnectivityFlags.BACKGROUND_FIREWALL_CHAIN] = true
         it[ConnectivityFlags.DELAY_DESTROY_SOCKETS] = true
-        it[ConnectivityFlags.USE_DECLARED_METHODS_FOR_CALLBACKS] = true
         it[ConnectivityFlags.QUEUE_CALLBACKS_FOR_FROZEN_APPS] = true
         it[ConnectivityFlags.QUEUE_NETWORK_AGENT_EVENTS_AFTER_B] = true
         it[FLAG_QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER] = true
         it[ConnectivityFlags.CLOSE_QUIC_CONNECTION] = true
-        it[ConnectivityFlags.EARLY_LINK_PROPERTIES_UPDATE_FOR_VPN] = true
-        it[ConnectivityFlags.CONSTRAINED_DATA_SATELLITE_METRICS] = true
-        it[ConnectivityFlags.SATISFIED_BY_LOCAL_NETWORK_METRICS] = true
-        it[ConnectivityFlags.USE_SATELLITE_REPORTED_SUSPENDED_AND_ROAMING] = true
-        it[FLAG_CONNECTIVITY_SERVICE_MODIFY_QDISC_CLSACT] = false
-        it[ConnectivityFlags.OTT_NETWORK_SLICING] = true
         it[FLAG_ENABLE_MULTI_PROXY_SYSTEM] = false
+        it[FLAG_MULTI_PRIVATE_DNS_CONFIG] = false
+        it[FLAG_USE_QUICHE_0_24] = false
+        it[FLAG_FORCE_USE_QUICHE_0_17] = false
+        it[FLAG_FORCE_USE_QUICHE_0_24] = false
+        it[FLAG_USE_NEW_DNS_PROXY] = false
+        it[FLAG_L4S_AUTOMATIC_MODE] = false
+        it[AutomaticOnOffKeepaliveTracker.AUTOMATIC_ON_OFF_KEEPALIVE_DISABLE_FLAG] = false
     }
     fun setFeatureEnabled(flag: String, enabled: Boolean) = enabledFeatures.set(flag, enabled)
 
@@ -210,8 +220,21 @@ open class CSTest {
     // to keep this file clean of implementation details. Generally, CSTestHelpers should only
     // need changes when new details of instrumentation are needed.
     val contentResolver = ContentResolverWithFakeSettingsProvider()
+    val contentObservers = Collections.synchronizedList(mutableListOf<TestableObserver>())
+    private fun wrapContentObserver(observer: ContentObserver, uri: Uri, user: UserHandle) =
+        TestableObserver(observer, uri, user).also { contentObservers.add(it) }
+    fun expectSettingsObserved(uri: Uri) {
+        // As contentObservers is a synchronized list, iteration on it must be synch'd on the object
+        val obs = synchronized(contentObservers) {
+            contentObservers.find { it.uri == uri } ?: fail("Uri $uri is not observed")
+        }
+        obs.expect<SettingsChange>(timeoutMs = HANDLER_TIMEOUT_MS)
+        // When the testable observer has observed the call, the message has been posted to
+        // the handler thread. Wait for the message to have been processed.
+        waitForIdle()
+    }
 
-    val PRIMARY_USER = 0
+    val PRIMARY_USER = UserHandle.getUserId(Process.myUid())
     val PRIMARY_USER_INFO = UserInfo(
             PRIMARY_USER,
             "", // name
@@ -231,6 +254,7 @@ open class CSTest {
     val interfaceTracker = mock<InterfaceTracker>()
     val bpfNetMaps = mock<BpfNetMaps>().also {
         doReturn(PERMISSION_INTERNET).`when`(it).getNetPermForUid(anyInt())
+        doAnswer { deps.isAtLeast26Q2() }.`when`(it).isL4sSupported()
     }
     val clatCoordinator = mock<ClatCoordinator>()
     val networkRequestStateStatsMetrics = mock<NetworkRequestStateStatsMetrics>()
@@ -239,6 +263,15 @@ open class CSTest {
         doAnswer { invocation -> globalProxy = invocation.getArgument(0); null }
             .`when`(it).setGlobalProxy(any())
         doAnswer { globalProxy }.`when`(it).getGlobalProxy()
+        doAnswer { globalProxy }.`when`(it).getProxyForUid(anyInt())
+    }
+    val pacCoordinator = mock<PacCoordinator>()
+    val multiProxyTrackerDeps = object : MultiProxyTracker.Dependencies() {
+        override fun makePacCoordinator(
+            context: Context,
+            handler: Handler,
+            listener: MultiPacProxyInstalledListener
+        ): PacCoordinator = pacCoordinator
     }
     val systemConfigManager = makeMockSystemConfigManager()
     val batteryStats = mock<IBatteryStats>()
@@ -259,14 +292,13 @@ open class CSTest {
     val appOptInDefaultNetworkController = mock<AppOptInDefaultNetworkController>()
     val satelliteCoarseUsageMetricsCollector = mock<SatelliteCoarseUsageMetricsCollector>()
     val defaultNetworkRematchMetrics = mock<DefaultNetworkRematchMetrics>()
-    val satisfiedByLocalNetworkMetrics = mock<SatisfiedByLocalNetworkMetrics>()
     val quicConnectionCloser = mock<QuicConnectionCloser>()
     val destroySocketsWrapper = mock<DestroySocketsWrapper>()
     val dnsResolver = mock<IDnsResolver>()
 
     val localNetEventListener = mock<LocalNetEventListener>()
 
-    val deps = CSDeps()
+    open val deps = CSDeps()
     val permDeps = PermDeps()
 
     // Initializations that start threads are done from setUp to avoid thread leak
@@ -296,7 +328,6 @@ open class CSTest {
     @Target(FUNCTION)
     annotation class BoolConfig(val index: Int, val value: Boolean)
 
-
     @Retention(RUNTIME)
     @Target(FUNCTION)
     annotation class SystemFeature(val name: String, val supported: Boolean)
@@ -305,11 +336,13 @@ open class CSTest {
     open fun setUp() {
         handleTestAnnotations()
 
+        val dnsResolverUnstable = initDnsResolver(dnsResolver)
         alarmHandlerThread = HandlerThread("TestAlarmManager").also { it.start() }
         alarmManager = makeMockAlarmManager(alarmHandlerThread)
         service = makeConnectivityService(context, netd, deps, permDeps, dnsResolver).also {
             it.systemReadyInternal()
         }
+        verify(dnsResolverUnstable).initialize(any(), anyString(), eq(deps.useNewDnsProxy()))
         cm = ConnectivityManager(context, service)
         // csHandler initialization must be after makeConnectivityService since ConnectivityService
         // constructor starts csHandlerThread
@@ -317,31 +350,30 @@ open class CSTest {
     }
 
     protected fun handleTestAnnotations() {
-        val testMethodName = testNameRule.methodName
-        try {
-            val testMethod = this::class.java.getMethod(testMethodName)
-            // Set feature flags before constructing ConnectivityService
-            val featureFlags = testMethod.getAnnotation(FeatureFlags::class.java)
-            if (featureFlags != null) {
-                for (flag in featureFlags.flags) {
-                    setFeatureEnabled(flag.name, flag.enabled)
-                }
-            }
+        // Parameterized tests have the parameter in the name, e.g. testMethod[0].
+        // Find the method by name, or by prefix if it's a parameterized test.
+        val baseMethodName = testNameRule.methodName.substringBefore('[')
+        val testMethod = this::class.java.getMethod(baseMethodName)
 
-            val configProperty = testMethod.getAnnotation(ConfigProperty::class.java)
-            if (configProperty != null) {
-                for (config in configProperty.bools) {
-                    doReturn(config.value).`when`(sysResources).getBoolean(config.index)
-                }
+        // Set feature flags before constructing ConnectivityService
+        val featureFlags = testMethod.getAnnotation(FeatureFlags::class.java)
+        if (featureFlags != null) {
+            for (flag in featureFlags.flags) {
+                setFeatureEnabled(flag.name, flag.enabled)
             }
+        }
 
-            val systemFeature = testMethod.getAnnotation(SystemFeature::class.java)
-            if (systemFeature != null) {
-                doReturn(systemFeature.supported).`when`(packageManager)
-                        .hasSystemFeature(systemFeature.name)
+        val configProperty = testMethod.getAnnotation(ConfigProperty::class.java)
+        if (configProperty != null) {
+            for (config in configProperty.bools) {
+                doReturn(config.value).`when`(sysResources).getBoolean(config.index)
             }
-        } catch (ignored: NoSuchMethodException) {
-            // This is expected for parameterized tests
+        }
+
+        val systemFeature = testMethod.getAnnotation(SystemFeature::class.java)
+        if (systemFeature != null) {
+            doReturn(systemFeature.supported).`when`(packageManager)
+                    .hasSystemFeature(systemFeature.name)
         }
     }
 
@@ -379,13 +411,38 @@ open class CSTest {
             val protocol: Short
     )
 
-    inner class CSDeps : ConnectivityService.Dependencies() {
+    open inner class CSDeps : ConnectivityService.Dependencies() {
         var capturedMultiProxyEnabled: Boolean? = null
         override fun getResources(ctx: Context) = connResources
+        override fun isQuiche024Enabled(): Boolean {
+            val force024 = enabledFeatures[FLAG_FORCE_USE_QUICHE_0_24] == true
+            val force017 = enabledFeatures[FLAG_FORCE_USE_QUICHE_0_17] == true
+            if (force024 && force017) {
+                throw IllegalStateException(
+                    "Cannot enable both force_use_quiche_0_24 and force_use_quiche_0_17"
+                )
+            }
+            if (force024) return true
+            if (force017) return false
+            return enabledFeatures[FLAG_USE_QUICHE_0_24]
+                ?: fail("Unmocked FLAG_USE_QUICHE_0_24, see CSTest.enabledFeatures")
+        }
         override fun isMultiProxyEnabled() =
             enabledFeatures[FLAG_ENABLE_MULTI_PROXY_SYSTEM]
                 ?: fail("Unmocked FLAG_ENABLE_MULTI_PROXY_SYSTEM, " +
                         " see CSTest.enableFeatures")
+        override fun isMultiPrivateDnsConfigEnabled() =
+            enabledFeatures[FLAG_MULTI_PRIVATE_DNS_CONFIG]
+                ?: fail("Unmocked FLAG_MULTI_PRIVATE_DNS_CONFIG, " +
+                        " see CSTest.enabledFeatures")
+        override fun useNewDnsProxy() =
+            enabledFeatures[FLAG_USE_NEW_DNS_PROXY]
+                ?: fail("Unmocked FLAG_USE_NEW_DNS_PROXY, " +
+                        " see CSTest.enabledFeatures")
+        override fun l4sEnableAutomaticModeFlag() =
+            enabledFeatures[FLAG_L4S_AUTOMATIC_MODE]
+                ?: fail("Unmocked FLAG_L4S_AUTOMATIC_MODE, " +
+                        " see CSTest.enabledFeatures")
         override fun getBpfNetMaps(
             context: Context,
             netd: INetd,
@@ -396,11 +453,12 @@ open class CSTest {
         override fun getClatCoordinator(netd: INetd?) = this@CSTest.clatCoordinator
         override fun getNetworkStack() = this@CSTest.networkStack
         override fun getLocalNetEventListener(
-            context: Context?,
-            looper: Looper?,
-            metricsEnabled: Boolean,
-            noteOpsEnabled: Boolean
+            packageManager: PackageManager?,
+            appOpsManager: AppOpsManager?,
+            looper: Looper?
         ) = this@CSTest.localNetEventListener
+        override fun initLoopbackEventConsumer() {}
+        override fun getBpfProgramId(attachType: Int) = attachType
 
         override fun makeHandlerThread(tag: String) = csHandlerThread
         override fun makeProxyTracker(
@@ -416,7 +474,7 @@ open class CSTest {
             connServiceHandler: Handler,
         ): IProxyTracker {
             capturedMultiProxyEnabled = true
-            return proxyTracker
+            return MultiProxyTracker(context, connServiceHandler, multiProxyTrackerDeps)
         }
 
         override fun queryUserAccess(uid: Int, network: Network, cs: ConnectivityService) = true
@@ -429,7 +487,10 @@ open class CSTest {
             notifyForDescendants: Boolean,
             observer: ContentObserver
         ) =
-            (cr as ContentResolverWithFakeSettingsProvider).registerContentObserver(uri, observer)
+            (cr as ContentResolverWithFakeSettingsProvider).registerContentObserver(
+                uri,
+                wrapContentObserver(observer, uri, UserHandle.CURRENT)
+            )
 
         override fun registerContentObserverAsUser(
             cr: ContentResolver,
@@ -438,7 +499,11 @@ open class CSTest {
             observer: ContentObserver,
             userHandle: UserHandle
         ) =
-            context.getContentResolver().registerContentObserverAsUser(uri, observer, userHandle)
+            (cr as ContentResolverWithFakeSettingsProvider).registerContentObserverAsUser(
+                uri,
+                wrapContentObserver(observer, uri, userHandle),
+                userHandle
+            )
 
         override fun makeCarrierPrivilegeAuthenticator(
                 context: Context,
@@ -447,6 +512,9 @@ open class CSTest {
                 listener: BiConsumer<Int, Int>,
                 handler: Handler
         ) = if (SdkLevel.isAtLeastT()) mock<CarrierPrivilegeAuthenticator>() else null
+        override fun makeTcpMetricsLogger(
+                handler: Handler
+        ) = mock<TcpMetricsLogger>()
         var appOptInDefaultNetworkPoliciesUpdate =
                 Consumer<List<AppOptInDefaultNetworkPolicy>> { _ -> }
         override fun makeAppOptInDefaultNetworkController(
@@ -464,11 +532,6 @@ open class CSTest {
 
         override fun makeDefaultNetworkRematchMetrics(): DefaultNetworkRematchMetrics? {
             return defaultNetworkRematchMetrics
-        }
-
-        override fun makeSatisfiedByLocalNetworkMetrics(context: Context, handler: Handler):
-                SatisfiedByLocalNetworkMetrics {
-            return satisfiedByLocalNetworkMetrics
         }
 
         private inner class AOOKTDeps(c: Context) : AutomaticOnOffKeepaliveTracker.Dependencies(c) {
@@ -524,7 +587,7 @@ open class CSTest {
             return defaultWifiDataInactivityTimeoutForTest
         }
 
-        var networkSuspendedTimeoutForTestMs: Int = 10
+        var networkSuspendedTimeoutForTestMs: Int = 30_000
         override fun getNetworkSuspendedTimeoutMs(): Int {
             return networkSuspendedTimeoutForTestMs
         }
@@ -545,22 +608,46 @@ open class CSTest {
         private val isSdkUnmocked get() = sdkLevel == VERSION_UNMOCKED
 
         fun setBuildSdk(sdkLevel: Int) {
-            require(sdkLevel <= VERSION_MAX) {
-                "setBuildSdk must not be called with Build.VERSION constants but " +
-                        "CsTest.VERSION_* constants"
+            require(sdkLevel >= Build.VERSION_CODES_FULL.S) {
+                "setBuildSdk must be called with a SDK_INT_FULL value"
             }
             visibleOnHandlerThread(csHandler) { this.sdkLevel = sdkLevel }
         }
 
-        override fun isAtLeastS() = if (isSdkUnmocked) super.isAtLeastS() else sdkLevel >= VERSION_S
-        override fun isAtLeastT() = if (isSdkUnmocked) super.isAtLeastT() else sdkLevel >= VERSION_T
-        override fun isAtLeastU() = if (isSdkUnmocked) super.isAtLeastU() else sdkLevel >= VERSION_U
-        override fun isAtLeastV() = if (isSdkUnmocked) super.isAtLeastV() else sdkLevel >= VERSION_V
-        override fun isAtLeastB() = if (isSdkUnmocked) super.isAtLeastB() else sdkLevel >= VERSION_B
+        override fun isAtLeastS() = if (isSdkUnmocked) {
+            super.isAtLeastS()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.S
+        }
+        override fun isAtLeastT() = if (isSdkUnmocked) {
+            super.isAtLeastT()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.TIRAMISU
+        }
+        override fun isAtLeastU() = if (isSdkUnmocked) {
+            super.isAtLeastU()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.UPSIDE_DOWN_CAKE
+        }
+        override fun isAtLeastV() = if (isSdkUnmocked) {
+            super.isAtLeastV()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.VANILLA_ICE_CREAM
+        }
+        override fun isAtLeastB() = if (isSdkUnmocked) {
+            super.isAtLeastB()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.BAKLAVA
+        }
         override fun isAtLeast25Q4() = if (isSdkUnmocked) {
             super.isAtLeast25Q4()
         } else {
-            sdkLevel >= VERSION_25Q4
+            sdkLevel >= Build.VERSION_CODES_FULL.BAKLAVA_1
+        }
+        override fun isAtLeast26Q2() = if (isSdkUnmocked) {
+            super.isAtLeast26Q2()
+        } else {
+            sdkLevel >= Build.VERSION_CODES_FULL.CINNAMON_BUN
         }
 
         private var callingUid = CALLING_UID_UNMOCKED
@@ -592,7 +679,7 @@ open class CSTest {
         override fun makeL2capNetworkProvider(context: Context) = null
 
         override fun makeQuicConnectionCloser(
-                networkForNetId: SparseArray<NetworkAgentInfo>,
+                networkAgentInfos: Map<Network, NetworkAgentInfo>,
                 handler: Handler
         ): QuicConnectionCloser = quicConnectionCloser
 
@@ -645,17 +732,10 @@ open class CSTest {
             return ConnectivityService.AddressUpdateMonitor(h, log, tag, consumer)
         }
 
-        override fun shouldBluetoothTetheringUseRandomAddress() = false
-
         override fun shouldQueueNetworkAgentEventsInSystemServer() =
                 enabledFeatures[FLAG_QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER]
                         ?: fail("Unmocked FLAG_QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER," +
                                 " see CSTest.enabledFeatures")
-
-        override fun flagConnectivityServiceModifyQdiscClsact() =
-                enabledFeatures[FLAG_CONNECTIVITY_SERVICE_MODIFY_QDISC_CLSACT]
-                        ?: fail("Unmocked FLAG_CONNECTIVITY_SERVICE_MODIFY_QDISC_CLSACT, " +
-                                " see CSTest.enableFeatures")
 
         internal val ifnameToIndexMap = HashMap<String, Int>()
         override fun if_nametoindex(ifname: String): Int =
@@ -730,11 +810,12 @@ open class CSTest {
             assertNull(orderedL4sEgressProgramHistory.poll(timeoutMs))
         }
 
-        override fun isLnpDeveloperOptInEnabled() = true
+        override fun makeDnsManagerDeps() = object : DnsManager.Dependencies() {
+            override fun shouldSetBaseTimeout() = true
+        }
     }
 
     inner class PermDeps : PermissionMonitor.Dependencies() {
-        override fun isOptedInToLocalNetworkRestrictions(uid: Int) = false
         override fun isFeatureNotChickenedOut(context: Context?, name: String?) = true
     }
 

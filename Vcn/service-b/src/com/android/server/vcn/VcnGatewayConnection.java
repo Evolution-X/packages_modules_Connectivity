@@ -37,6 +37,7 @@ import static android.net.vcn.util.PersistableBundleUtils.PersistableBundleWrapp
 import static com.android.server.VcnManagementService.LOCAL_LOG;
 import static com.android.server.VcnManagementService.VDBG;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
@@ -79,6 +80,7 @@ import android.net.ipsec.ike.TunnelModeChildSessionParams;
 import android.net.ipsec.ike.exceptions.IkeException;
 import android.net.ipsec.ike.exceptions.IkeInternalException;
 import android.net.ipsec.ike.exceptions.IkeProtocolException;
+import android.net.vcn.Flags;
 import android.net.vcn.VcnGatewayConnectionConfig;
 import android.net.vcn.VcnManager;
 import android.net.vcn.VcnTransportInfo;
@@ -126,6 +128,7 @@ import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -176,9 +179,8 @@ import java.util.function.Consumer;
  * <p>Any attempt to remove messages from the Handler should be done using {@link
  * #removeEqualMessages}. This is necessary to ensure that the WakeLock is correctly released when
  * no messages remain in the Handler queue.
- *
- * @hide
  */
+@Hide
 @TargetApi(Build.VERSION_CODES.BAKLAVA)
 public class VcnGatewayConnection extends StateMachine {
     private static final String TAG = VcnGatewayConnection.class.getSimpleName();
@@ -1039,7 +1041,7 @@ public class VcnGatewayConnection extends StateMachine {
     /**
      * Attempt to release mWakeLock - this can only be done if the Handler is null (meaning the
      * StateMachine has been shutdown and thus has no business keeping the WakeLock) or if there are
-     * no more messags left to process in the Handler queue (at which point the WakeLock can be
+     * no more messages left to process in the Handler queue (at which point the WakeLock can be
      * released until more messages must be processed).
      */
     private void maybeReleaseWakeLock() {
@@ -1298,6 +1300,10 @@ public class VcnGatewayConnection extends StateMachine {
     void setSafeModeAlarm() {
         if (!mConnectionConfig.isSafeModeEnabled()) {
             logVdbg("setSafeModeAlarm: safe mode disabled");
+            return;
+        }
+        if (Flags.safeModeRequiresUnderlyingNetwork() && mUnderlying == null) {
+            logInfo("No underlying network; skipping safe mode alarm scheduling");
             return;
         }
 
@@ -1582,8 +1588,16 @@ public class VcnGatewayConnection extends StateMachine {
 
         protected void handleSafeModeTimeoutExceeded() {
             mSafeModeTimeoutAlarm = null;
-            logInfo("Entering safe mode after timeout exceeded");
 
+            // Prevent safe mode entry if underlying network is null. We actively cancel the
+            // safe mode alarm if the underlying network is lost, so this is unlikely to occur
+            // but still a good safeguard.
+            if (Flags.safeModeRequiresUnderlyingNetwork() && mUnderlying == null) {
+                logInfo("Safe mode timeout exceeded but no underlying network; ignoring");
+                return;
+            }
+
+            logInfo("Entering safe mode after timeout exceeded");
             // Connectivity for this GatewayConnection is broken; tear down the Network.
             teardownNetwork();
             if (!mIsInSafeMode) {
@@ -1634,6 +1648,10 @@ public class VcnGatewayConnection extends StateMachine {
 
                     if (mUnderlying != null) {
                         transitionTo(mConnectingState);
+                    } else if (Flags.safeModeRequiresUnderlyingNetwork()) {
+                        // There should be no active alarms in this state, but we cancels again for
+                        // clarity if there's no underlying network.
+                        cancelSafeModeAlarm();
                     }
                     break;
                 case EVENT_DISCONNECT_REQUESTED:
@@ -1661,6 +1679,34 @@ public class VcnGatewayConnection extends StateMachine {
         @Override
         protected boolean isValidToken(int token) {
             return (token == TOKEN_ALL || token == mCurrentToken);
+        }
+
+        void updateSafeModeAlarmOnUnderlyingNetworkChange(
+                UnderlyingNetworkRecord oldUnderlying, UnderlyingNetworkRecord newUnderlying) {
+            if (!Flags.safeModeRequiresUnderlyingNetwork()) {
+                return;
+            }
+            if (newUnderlying == null) {
+                // No validated underlying network available. Cancel the safe mode alarm so
+                // it does not tick during the delayed network loss disconnect window.
+                cancelSafeModeAlarm();
+                return;
+            }
+
+            // Transitioned from having no validated underlying network to having one.
+            if (oldUnderlying == null) {
+                if (getCurrentState() == mConnectedState
+                        && mNetworkAgent != null
+                        && mNetworkAgent.mValidationStatus == VcnMetrics.VALIDATION_STATUS_VALID) {
+                    // Underlying network has recovered before VCN was even invalidated. Return
+                    // without scheduling the safe mode alarm to avoid entering safe mode that will
+                    // cause unnecessary underlying network restarts.
+                    return;
+                }
+                // Start a safe mode timer (if not already present) in case VCN fails to
+                // re-establish or re-validate.
+                setSafeModeAlarm();
+            }
         }
     }
 
@@ -1710,7 +1756,9 @@ public class VcnGatewayConnection extends StateMachine {
         protected void processStateMsg(Message msg) {
             switch (msg.what) {
                 case EVENT_UNDERLYING_NETWORK_CHANGED: // Fallthrough
+                    final UnderlyingNetworkRecord oldUnderlying = mUnderlying;
                     mUnderlying = ((EventUnderlyingNetworkChangedInfo) msg.obj).newUnderlying;
+                    updateSafeModeAlarmOnUnderlyingNetworkChange(oldUnderlying, mUnderlying);
 
                     // If we received a new underlying network, continue.
                     if (mUnderlying != null) {
@@ -1794,6 +1842,7 @@ public class VcnGatewayConnection extends StateMachine {
                 case EVENT_UNDERLYING_NETWORK_CHANGED:
                     final UnderlyingNetworkRecord oldUnderlying = mUnderlying;
                     mUnderlying = ((EventUnderlyingNetworkChangedInfo) msg.obj).newUnderlying;
+                    updateSafeModeAlarmOnUnderlyingNetworkChange(oldUnderlying, mUnderlying);
 
                     if (oldUnderlying == null) {
                         // This should never happen, but if it does, there's likely a nasty bug.
@@ -1919,41 +1968,35 @@ public class VcnGatewayConnection extends StateMachine {
                                 // than _NETWORK_AGENT_UNWANTED.
                                 teardownAsynchronously();
                             } /* networkUnwantedCallback */,
-                            (status) -> {
+                            (agentRef, status) -> {
                                 if (mIsQuitting.getValue()) {
                                     return; // Ignore; VcnGatewayConnection quitting or already quit
                                 }
-                                // TODO(b/443831229): check if mNetworkAgent is stale first.
+
+                                if (mNetworkAgent != agentRef) {
+                                    logDbg("validation status called on stale NetworkAgent");
+                                    return;
+                                }
 
                                 switch (status) {
                                     case NetworkAgent.VALIDATION_STATUS_VALID:
                                         clearFailedAttemptCounterAndSafeModeAlarm();
+                                        if (Flags.validationRecoveries()
+                                                && mUnderlying != null) {
+                                            mUnderlyingNetworkController.onVcnValidationStatus(
+                                                    mUnderlying.network, true /* isValidated */);
+                                        }
                                         mNetworkAgent.logAndUpdateValidationStatus(
                                                 mVcnMetrics, VcnMetrics.VALIDATION_STATUS_VALID);
-                                        // TODO(b/460182066): Remove the old method of logging
-                                        // validation status once new method is fully rolled out.
-                                        mVcnMetrics.logVcnNetworkValidated(
-                                                mNetworkAgent.getIdentityHashCode());
                                         break;
                                     case NetworkAgent.VALIDATION_STATUS_NOT_VALID:
-                                        // Trigger re-validation of underlying networks; if it
-                                        // fails, the VCN will attempt to migrate away.
-                                        if (mUnderlying != null) {
-                                            mConnectivityManager.reportNetworkConnectivity(
-                                                    mUnderlying.network,
-                                                    false /* hasConnectivity */);
-                                        }
-
                                         // Will only set a new alarm if no safe mode alarm is
                                         // currently scheduled.
                                         setSafeModeAlarm();
                                         mNetworkAgent.logAndUpdateValidationStatus(
                                                 mVcnMetrics,
                                                 VcnMetrics.VALIDATION_STATUS_NOT_VALID);
-                                        // TODO(b/460182066): Remove the old method of logging
-                                        // validation status once new method is fully rolled out.
-                                        mVcnMetrics.logVcnNetworkNotValidated(
-                                                mNetworkAgent.getIdentityHashCode());
+                                        triggerValidationRecovery();
                                         break;
                                     default:
                                         logWtf(
@@ -1966,7 +2009,8 @@ public class VcnGatewayConnection extends StateMachine {
 
             agent.register();
             agent.markConnected();
-            mVcnMetrics.logVcnNetworkConnected(agent.getIdentityHashCode());
+            mVcnMetrics.logVcnNetworkConnected(
+                    agent.getIdentityHashCode(), getTransportMask(mUnderlying));
             // Log that we're now pending for first validation since initial connection.
             agent.logAndUpdateValidationStatus(mVcnMetrics, VcnMetrics.VALIDATION_STATUS_PENDING);
 
@@ -1985,6 +2029,52 @@ public class VcnGatewayConnection extends StateMachine {
             }
             mIsInSafeMode = false;
             mGatewayStatusCallback.onSafeModeStatusChanged();
+        }
+
+        /**
+         * Triggers validation recoveries for the current underlying network.
+         *
+         * <p>To maximize recovery speed and minimize complexity, all enabled
+         * recoveries are triggered simultaneously:
+         * <ul>
+         *   <li>Recovery 1 (Revalidate): Triggers underlying network revalidation.
+         *   <li>Recovery 2 (MOBIKE): Performs MOBIKE mobility updates over the same
+         *       underlying network.
+         *   <li>Recovery 3 (Network Switch): Switch off from the current underlying network if
+         *       another better network is available.
+         * </ul>
+         */
+        protected void triggerValidationRecovery() {
+            mVcnContext.ensureRunningOnLooperThread();
+
+            if (mUnderlying == null) {
+                return;
+            }
+
+            // Trigger re-validation of underlying networks; if it fails, the VCN will migrate away.
+            mConnectivityManager.reportNetworkConnectivity(
+                    mUnderlying.network, false /* hasConnectivity */);
+
+            if (!Flags.validationRecoveries()) {
+                return;
+            }
+
+            final PersistableBundleWrapper carrierConfig =
+                    mLastSnapshot.getCarrierConfigForSubGrp(mSubscriptionGroup);
+
+            // Strategy 2: Trigger MOBIKE update over the same underlying network
+            if (mIkeSession != null
+                    && (carrierConfig == null
+                            || carrierConfig.getBoolean(
+                                    VcnManager.KEY_VCN_VALIDATION_FAILURE_RECOVERY_WITH_MOBIKE_BOOL,
+                                    true))) {
+                logInfo("Perform Mobility update to recover from validation failure");
+                mIkeSession.setNetwork(mUnderlying.network);
+            }
+
+            // Strategy 3: Notify underlying network controller so that it may switch network
+            mUnderlyingNetworkController.onVcnValidationStatus(
+                    mUnderlying.network, false /* isValidated */);
         }
 
         protected void applyTransform(
@@ -2053,6 +2143,18 @@ public class VcnGatewayConnection extends StateMachine {
                 logInfo("Adding address to tunnel failed for token " + token, e);
                 sessionLost(token, e);
             }
+        }
+
+        @VcnMetrics.TransportMask
+        protected int getTransportMask(UnderlyingNetworkRecord network) {
+            if (network == null) {
+                return VcnMetrics.TRANSPORT_MASK_NONE;
+            }
+            int transportMask = 0;
+            for (int transport : network.networkCapabilities.getTransportTypes()) {
+                transportMask |= 1 << transport;
+            }
+            return transportMask;
         }
     }
 
@@ -2177,11 +2279,15 @@ public class VcnGatewayConnection extends StateMachine {
 
             logMigrationMetrics();
 
-            updateNetworkAgent(mTunnelIface, mNetworkAgent, mChildConfig, mIkeConnectionInfo);
+            if (mNetworkAgent != null) {
+                updateNetworkAgent(mTunnelIface, mNetworkAgent, mChildConfig, mIkeConnectionInfo);
 
-            // Trigger re-validation after migration events.
-            mConnectivityManager.reportNetworkConnectivity(
-                    mNetworkAgent.getNetwork(), false /* hasConnectivity */);
+                // Trigger re-validation after migration events.
+                mConnectivityManager.reportNetworkConnectivity(
+                        mNetworkAgent.getNetwork(), false /* hasConnectivity */);
+            } else {
+                mNetworkAgent = buildNetworkAgent(mTunnelIface, mChildConfig, mIkeConnectionInfo);
+            }
         }
 
         private void logMigrationMetrics() {
@@ -2213,6 +2319,7 @@ public class VcnGatewayConnection extends StateMachine {
         private void handleUnderlyingNetworkChanged(@NonNull Message msg) {
             final UnderlyingNetworkRecord oldUnderlying = mUnderlying;
             mUnderlying = ((EventUnderlyingNetworkChangedInfo) msg.obj).newUnderlying;
+            updateSafeModeAlarmOnUnderlyingNetworkChange(oldUnderlying, mUnderlying);
 
             if (mUnderlying == null) {
                 logInfo("Underlying network lost");
@@ -2222,7 +2329,7 @@ public class VcnGatewayConnection extends StateMachine {
                 return;
             }
 
-            // mUnderlying assumed non-null, given check above.
+            // --- Non-null network received ---
             // If network changed, migrate. Otherwise, update any existing networkAgent.
             if (oldUnderlying == null || !oldUnderlying.network.equals(mUnderlying.network)) {
                 logInfo("Migrating to new network: " + mUnderlying.network);
@@ -2247,17 +2354,6 @@ public class VcnGatewayConnection extends StateMachine {
             }
         }
 
-        @VcnMetrics.TransportMask
-        private int getTransportMask(UnderlyingNetworkRecord network) {
-            if (network == null) {
-                return VcnMetrics.TRANSPORT_MASK_NONE;
-            }
-            int transportMask = 0;
-            for (int transport : network.networkCapabilities.getTransportTypes()) {
-                transportMask |= 1 << transport;
-            }
-            return transportMask;
-        }
 
         private void handleDataStallSuspected(Network networkWithDataStall) {
             if (mUnderlying != null
@@ -2326,6 +2422,7 @@ public class VcnGatewayConnection extends StateMachine {
                 case EVENT_UNDERLYING_NETWORK_CHANGED:
                     final UnderlyingNetworkRecord oldUnderlying = mUnderlying;
                     mUnderlying = ((EventUnderlyingNetworkChangedInfo) msg.obj).newUnderlying;
+                    updateSafeModeAlarmOnUnderlyingNetworkChange(oldUnderlying, mUnderlying);
 
                     // If new underlying is null, all networks were lost; go back to disconnected.
                     if (mUnderlying == null) {
@@ -2973,7 +3070,7 @@ public class VcnGatewayConnection extends StateMachine {
                 @NonNull NetworkAgentConfig nac,
                 @NonNull NetworkProvider provider,
                 @NonNull Consumer<VcnNetworkAgent> networkUnwantedCallback,
-                @NonNull Consumer<Integer> validationStatusCallback) {
+                @NonNull BiConsumer<VcnNetworkAgent, Integer> validationStatusCallback) {
             return new VcnNetworkAgent(
                     vcnContext,
                     tag,
@@ -3159,7 +3256,7 @@ public class VcnGatewayConnection extends StateMachine {
                 @NonNull NetworkAgentConfig nac,
                 @NonNull NetworkProvider provider,
                 @NonNull Consumer<VcnNetworkAgent> networkUnwantedCallback,
-                @NonNull Consumer<Integer> validationStatusCallback) {
+                @NonNull BiConsumer<VcnNetworkAgent, Integer> validationStatusCallback) {
             mImpl =
                     new NetworkAgent(
                             vcnContext.getContext(),
@@ -3177,7 +3274,7 @@ public class VcnGatewayConnection extends StateMachine {
 
                         @Override
                         public void onValidationStatus(int status, @Nullable Uri redirectUri) {
-                            validationStatusCallback.accept(status);
+                            validationStatusCallback.accept(VcnNetworkAgent.this, status);
                         }
                     };
             mId = System.identityHashCode(this);

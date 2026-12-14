@@ -65,6 +65,7 @@ import static android.net.ConnectivityManager.FIREWALL_RULE_ALLOW;
 import static android.net.ConnectivityManager.FIREWALL_RULE_DENY;
 import static android.system.OsConstants.EINVAL;
 
+import android.annotation.Hide;
 import android.os.Build;
 import android.os.Process;
 import android.os.ServiceSpecificException;
@@ -77,18 +78,16 @@ import androidx.annotation.RequiresApi;
 
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.IBpfMap;
-import com.android.net.module.util.Struct;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.U32;
-import com.android.net.module.util.Struct.U8;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.U32;
+import com.android.net.module.util.U8;
 
 import java.util.StringJoiner;
 
 /**
  * The classes and the methods for BpfNetMaps utilization.
- *
- * @hide
  */
+@Hide
 // Note that this class should be put into bootclasspath instead of static libraries.
 // Because modules could have different copies of this class if this is statically linked,
 // which would be problematic if the definitions in these modules are not synchronized.
@@ -122,34 +121,22 @@ public class BpfNetMapsUtils {
      * Get corresponding match from firewall chain.
      */
     public static long getMatchByFirewallChain(final int chain) {
-        switch (chain) {
-            case FIREWALL_CHAIN_DOZABLE:
-                return DOZABLE_MATCH;
-            case FIREWALL_CHAIN_STANDBY:
-                return STANDBY_MATCH;
-            case FIREWALL_CHAIN_POWERSAVE:
-                return POWERSAVE_MATCH;
-            case FIREWALL_CHAIN_RESTRICTED:
-                return RESTRICTED_MATCH;
-            case FIREWALL_CHAIN_BACKGROUND:
-                return BACKGROUND_MATCH;
-            case FIREWALL_CHAIN_LOW_POWER_STANDBY:
-                return LOW_POWER_STANDBY_MATCH;
-            case FIREWALL_CHAIN_OEM_DENY_1:
-                return OEM_DENY_1_MATCH;
-            case FIREWALL_CHAIN_OEM_DENY_2:
-                return OEM_DENY_2_MATCH;
-            case FIREWALL_CHAIN_OEM_DENY_3:
-                return OEM_DENY_3_MATCH;
-            case FIREWALL_CHAIN_METERED_ALLOW:
-                return HAPPY_BOX_MATCH;
-            case FIREWALL_CHAIN_METERED_DENY_USER:
-                return PENALTY_BOX_USER_MATCH;
-            case FIREWALL_CHAIN_METERED_DENY_ADMIN:
-                return PENALTY_BOX_ADMIN_MATCH;
-            default:
-                throw new ServiceSpecificException(EINVAL, "Invalid firewall chain: " + chain);
-        }
+        return switch (chain) {
+            case FIREWALL_CHAIN_DOZABLE -> DOZABLE_MATCH;
+            case FIREWALL_CHAIN_STANDBY -> STANDBY_MATCH;
+            case FIREWALL_CHAIN_POWERSAVE -> POWERSAVE_MATCH;
+            case FIREWALL_CHAIN_RESTRICTED -> RESTRICTED_MATCH;
+            case FIREWALL_CHAIN_BACKGROUND -> BACKGROUND_MATCH;
+            case FIREWALL_CHAIN_LOW_POWER_STANDBY -> LOW_POWER_STANDBY_MATCH;
+            case FIREWALL_CHAIN_OEM_DENY_1 -> OEM_DENY_1_MATCH;
+            case FIREWALL_CHAIN_OEM_DENY_2 -> OEM_DENY_2_MATCH;
+            case FIREWALL_CHAIN_OEM_DENY_3 -> OEM_DENY_3_MATCH;
+            case FIREWALL_CHAIN_METERED_ALLOW -> HAPPY_BOX_MATCH;
+            case FIREWALL_CHAIN_METERED_DENY_USER -> PENALTY_BOX_USER_MATCH;
+            case FIREWALL_CHAIN_METERED_DENY_ADMIN -> PENALTY_BOX_ADMIN_MATCH;
+            default -> throw new ServiceSpecificException(
+                    EINVAL, "Invalid firewall chain: " + chain);
+        };
     }
 
     /**
@@ -271,7 +258,7 @@ public class BpfNetMapsUtils {
         final long uidMatch;
         try {
             uidRuleConfig = configurationMap.getValue(UID_RULES_CONFIGURATION_KEY).val;
-            final UidOwnerValue value = uidOwnerMap.getValue(new Struct.S32(uid));
+            final UidOwnerValue value = uidOwnerMap.getValue(new S32(uid));
             uidMatch = (value != null) ? value.rule : 0L;
         } catch (ErrnoException e) {
             throw new ServiceSpecificException(e.errno,
@@ -327,9 +314,8 @@ public class BpfNetMapsUtils {
      *
      * @return True if the network is blocked. Otherwise, false.
      * @throws ServiceSpecificException if the read fails.
-     *
-     * @hide
      */
+    @Hide
     public static boolean isUidNetworkingBlocked(final int uid, boolean isNetworkMetered,
             IBpfMap<S32, U32> configurationMap,
             IBpfMap<S32, UidOwnerValue> uidOwnerMap,

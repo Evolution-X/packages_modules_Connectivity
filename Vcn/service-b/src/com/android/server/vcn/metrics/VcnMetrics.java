@@ -38,16 +38,23 @@ import static com.android.server.vcn.metrics.VcnStatsLog.VCN_UNDERLYING_NETWORK_
 import static com.android.server.vcn.metrics.VcnStatsLog.VCN_UNDERLYING_NETWORK_SWITCHED__OLD_NETWORK__TRANSPORT_MASK_UNSPECIFIED;
 import static com.android.server.vcn.metrics.VcnStatsLog.VCN_UNDERLYING_NETWORK_SWITCHED__OLD_NETWORK__TRANSPORT_MASK_WIFI;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 
-/** Utility class for logging VCN metrics. */
+/** VCN metrics logger for a VcnGatewayConnection. */
 public class VcnMetrics {
     private final int mGatewayConnectionId;
 
-    /** @hide */
+    private record UnderlyingNetworkCounts(int totalCount, int cellCount, int wifiCount) {}
+
+    /** The last underlying network counts logged. */
+    private UnderlyingNetworkCounts mLastUnderlyingNetworkCounts =
+            new UnderlyingNetworkCounts(0, 0, 0);
+
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"GATEWAY_TEARDOWN_REASON_"},
@@ -59,7 +66,7 @@ public class VcnMetrics {
             })
     public @interface GatewayTeardownReason {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"TRANSPORT_MASK_"},
@@ -71,7 +78,7 @@ public class VcnMetrics {
             })
     public @interface TransportMask {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"VALIDATION_STATUS_"},
@@ -83,7 +90,7 @@ public class VcnMetrics {
             })
     public @interface ValidationStatus {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"IPSEC_PACKET_LOSS_RESULT_TYPE_"},
@@ -97,14 +104,11 @@ public class VcnMetrics {
             })
     public @interface IpSecPacketLossResultType {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"VCN_RECOVERY_REASON_"},
-            value = {
-                VCN_RECOVERY_REASON_UNSPECIFIED,
-                VCN_RECOVERY_REASON_DATA_STALL
-            })
+            value = {VCN_RECOVERY_REASON_UNSPECIFIED, VCN_RECOVERY_REASON_DATA_STALL})
     public @interface VcnRecoveryReason {}
 
     public VcnMetrics(int gatewayConnectionId) {
@@ -185,13 +189,14 @@ public class VcnMetrics {
     }
 
     /** Log an atom when VCN network is connected. */
-    public void logVcnNetworkConnected(int networkId) {
+    public void logVcnNetworkConnected(int networkId, @TransportMask int underlyingNetwork) {
         VcnStatsLog.write(
                 VcnStatsLog.VCN_NETWORK_STATE_CHANGED,
                 mGatewayConnectionId,
                 networkId,
                 true /* isConnected */,
-                false /* isValidated */);
+                false /* isValidated - deprecated */,
+                underlyingNetwork);
     }
 
     /**
@@ -204,34 +209,13 @@ public class VcnMetrics {
                 mGatewayConnectionId,
                 networkId,
                 false /* isConnected */,
-                false /* isValidated */);
-    }
-
-    /** Log an atom when VCN network has been validated. */
-    public void logVcnNetworkValidated(int networkId) {
-        VcnStatsLog.write(
-                VcnStatsLog.VCN_NETWORK_STATE_CHANGED,
-                mGatewayConnectionId,
-                networkId,
-                true /* isConnected */,
-                true /* isValidated */);
-    }
-
-    /** Log an atom when VCN network has been not validated. */
-    public void logVcnNetworkNotValidated(int networkId) {
-        VcnStatsLog.write(
-                VcnStatsLog.VCN_NETWORK_STATE_CHANGED,
-                mGatewayConnectionId,
-                networkId,
-                true /* isConnected */,
-                false /* isValidated */);
+                false /* isValidated - deprecated */,
+                VcnMetrics.TRANSPORT_MASK_NONE);
     }
 
     /** Log an atom when VCN network validation status changes. */
     public void logVcnNetworkValidationStatus(
-            int networkId,
-            @ValidationStatus int oldStatus,
-            @ValidationStatus int newStatus) {
+            int networkId, @ValidationStatus int oldStatus, @ValidationStatus int newStatus) {
         VcnStatsLog.write(
                 VcnStatsLog.VCN_NETWORK_VALIDATION_STATUS_REPORTED,
                 mGatewayConnectionId,
@@ -241,11 +225,23 @@ public class VcnMetrics {
     }
 
     /**
-     * Log an atom about number of validated underlying network available for VCN network selection.
+     * Fired when the number of validated underlying network available for VCN network selection is
+     * updated. If it's been changed, log the new value.
      */
-    public void logValidatedUnderlyingNetworkCount(int count) {
+    public void onUnderlyingNetworkCountStatus(int totalCount, int cellCount, int wifiCount) {
+        UnderlyingNetworkCounts underlyingNetworkCounts =
+                new UnderlyingNetworkCounts(totalCount, cellCount, wifiCount);
+        if (mLastUnderlyingNetworkCounts.equals(underlyingNetworkCounts)) {
+            return;
+        }
+
+        mLastUnderlyingNetworkCounts = underlyingNetworkCounts;
         VcnStatsLog.write(
-                VcnStatsLog.VCN_UNDERLYING_NETWORKS_STATE_CHANGED, mGatewayConnectionId, count);
+                VcnStatsLog.VCN_UNDERLYING_NETWORKS_STATE_CHANGED,
+                mGatewayConnectionId,
+                underlyingNetworkCounts.totalCount,
+                underlyingNetworkCounts.cellCount,
+                underlyingNetworkCounts.wifiCount);
     }
 
     /** Log an atom whenever we switch VCN's underlying network. */

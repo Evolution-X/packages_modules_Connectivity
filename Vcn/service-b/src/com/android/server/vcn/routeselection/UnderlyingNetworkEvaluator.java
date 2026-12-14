@@ -20,6 +20,7 @@ import static android.net.vcn.util.PersistableBundleUtils.PersistableBundleWrapp
 
 import static com.android.server.VcnManagementService.LOCAL_LOG;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.TargetApi;
@@ -27,7 +28,7 @@ import android.net.IpSecTransform;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.vcn.VcnManager;
+import android.net.vcn.Flags;
 import android.net.vcn.VcnUnderlyingNetworkTemplate;
 import android.os.Build;
 import android.os.Handler;
@@ -46,14 +47,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 
 /**
  * UnderlyingNetworkEvaluator evaluates the quality and priority class of a network candidate for
  * route selection.
- *
- * @hide
  */
+@Hide
 @TargetApi(Build.VERSION_CODES.BAKLAVA)
 public class UnderlyingNetworkEvaluator {
     private static final String TAG = UnderlyingNetworkEvaluator.class.getSimpleName();
@@ -62,7 +61,6 @@ public class UnderlyingNetworkEvaluator {
 
     @NonNull private final VcnContext mVcnContext;
     @NonNull private final Handler mHandler;
-    @NonNull private final Object mCancellationToken = new Object();
 
     @NonNull private final UnderlyingNetworkRecord.Builder mNetworkRecordBuilder;
 
@@ -71,9 +69,6 @@ public class UnderlyingNetworkEvaluator {
 
     @NonNull private final VcnMetrics mVcnMetrics;
     @NonNull private final Dependencies mDependencies;
-
-    // TODO: Support back-off timeouts
-    private long mPenalizedTimeoutMs;
 
     private boolean mIsSelected;
     private boolean mIsPenalized;
@@ -106,22 +101,26 @@ public class UnderlyingNetworkEvaluator {
                         Objects.requireNonNull(network, "Missing network"));
         mIsSelected = false;
         mIsPenalized = false;
-        mPenalizedTimeoutMs = getPenaltyTimeoutMs(carrierConfig);
 
         updatePriorityClass(
                 underlyingNetworkTemplates, subscriptionGroup, lastSnapshot, carrierConfig);
 
-        try {
+        if (Flags.validationRecoveries()) {
             mMetricMonitors.add(
-                    mDependencies.newIpSecPacketLossDetector(
+                    mDependencies.newVcnValidationMonitor(
                             mVcnContext,
                             mNetworkRecordBuilder.getNetwork(),
-                            mVcnMetrics,
                             new VcnCarrierConfig(carrierConfig),
                             new MetricMonitorCallbackImpl()));
-        } catch (IllegalAccessException e) {
-            // No action. Do not add anything to mMetricMonitors
         }
+
+        mMetricMonitors.add(
+                mDependencies.newIpSecPacketLossDetector(
+                        mVcnContext,
+                        mNetworkRecordBuilder.getNetwork(),
+                        mVcnMetrics,
+                        new VcnCarrierConfig(carrierConfig),
+                        new MetricMonitorCallbackImpl()));
     }
 
     public UnderlyingNetworkEvaluator(
@@ -153,10 +152,19 @@ public class UnderlyingNetworkEvaluator {
                 @NonNull Network network,
                 @NonNull VcnMetrics vcnMetrics,
                 @NonNull VcnCarrierConfig carrierConfig,
-                @NonNull NetworkMetricMonitor.NetworkMetricMonitorCallback callback)
-                throws IllegalAccessException {
+                @NonNull NetworkMetricMonitor.NetworkMetricMonitorCallback callback) {
             return new IpSecPacketLossDetector(
                     vcnContext, network, vcnMetrics, carrierConfig, callback);
+        }
+
+        /** Get a VcnValidationMonitor instance */
+        public VcnValidationMonitor newVcnValidationMonitor(
+                @NonNull VcnContext vcnContext,
+                @NonNull Network network,
+                @NonNull VcnCarrierConfig carrierConfig,
+                @NonNull NetworkMetricMonitor.NetworkMetricMonitorCallback callback) {
+            return new VcnValidationMonitor(
+                    vcnContext, network, carrierConfig, callback);
         }
     }
 
@@ -173,11 +181,6 @@ public class UnderlyingNetworkEvaluator {
 
     private class MetricMonitorCallbackImpl
             implements NetworkMetricMonitor.NetworkMetricMonitorCallback {
-        public void onValidationResultReceived() {
-            mVcnContext.ensureRunningOnLooperThread();
-
-            handleValidationResult();
-        }
 
         public void onIsPenalizedChanged() {
             mVcnContext.ensureRunningOnLooperThread();
@@ -233,49 +236,6 @@ public class UnderlyingNetworkEvaluator {
         };
     }
 
-    private static long getPenaltyTimeoutMs(@Nullable PersistableBundleWrapper carrierConfig) {
-        final int[] timeoutMinuteList;
-
-        if (carrierConfig != null) {
-            timeoutMinuteList =
-                    carrierConfig.getIntArray(
-                            VcnManager.KEY_NETWORK_SELECTION_PENALTY_TIMEOUT_MIN_INT_ARRAY,
-                            PENALTY_TIMEOUT_MINUTES_DEFAULT);
-        } else {
-            timeoutMinuteList = PENALTY_TIMEOUT_MINUTES_DEFAULT;
-        }
-
-        // TODO: Add the support of back-off timeouts and return the full list
-        return TimeUnit.MINUTES.toMillis(timeoutMinuteList[0]);
-    }
-
-    private void handleValidationResult() {
-        final boolean wasPenalized = mIsPenalized;
-        mIsPenalized = false;
-        for (NetworkMetricMonitor monitor : mMetricMonitors) {
-            mIsPenalized |= !monitor.isValidationSucceeded();
-        }
-
-        if (wasPenalized == mIsPenalized) {
-            return;
-        }
-
-        logInfo(
-                "#handleValidationResult: wasPenalized "
-                        + wasPenalized
-                        + " mIsPenalized "
-                        + mIsPenalized);
-
-        if (mIsPenalized) {
-            mHandler.postDelayed(
-                    new ExitPenaltyBoxRunnable(), mCancellationToken, mPenalizedTimeoutMs);
-        } else {
-            // Exit the penalty box
-            mHandler.removeCallbacksAndEqualMessages(mCancellationToken);
-        }
-        mEvaluatorCallback.onEvaluationResultChanged();
-    }
-
     private void handleIsPenalizedChanged() {
         final boolean wasPenalized = mIsPenalized;
         mIsPenalized = false;
@@ -285,21 +245,6 @@ public class UnderlyingNetworkEvaluator {
         }
 
         if (wasPenalized != mIsPenalized) {
-            mEvaluatorCallback.onEvaluationResultChanged();
-        }
-    }
-
-    public class ExitPenaltyBoxRunnable implements Runnable {
-        @Override
-        public void run() {
-            if (!mIsPenalized) {
-                logWtf("Evaluator not being penalized but ExitPenaltyBoxRunnable was scheduled");
-                return;
-            }
-
-            // TODO: There might be a future metric monitor (e.g. ping) that will require the
-            // validation to pass before exiting the penalty box.
-            mIsPenalized = false;
             mEvaluatorCallback.onEvaluationResultChanged();
         }
     }
@@ -379,10 +324,6 @@ public class UnderlyingNetworkEvaluator {
         updatePriorityClass(
                 underlyingNetworkTemplates, subscriptionGroup, lastSnapshot, carrierConfig);
 
-        // The already scheduled event will not be affected. The followup events will be scheduled
-        // with the new timeout
-        mPenalizedTimeoutMs = getPenaltyTimeoutMs(carrierConfig);
-
         for (NetworkMetricMonitor monitor : mMetricMonitors) {
             monitor.setCarrierConfig(new VcnCarrierConfig(carrierConfig));
         }
@@ -406,10 +347,17 @@ public class UnderlyingNetworkEvaluator {
         mMetricMonitors.add(monitor);
     }
 
+    /** Notifies network metric monitors of VCN-level validation status changes. */
+    public void onVcnValidationStatus(boolean isValidated) {
+        for (NetworkMetricMonitor monitor : mMetricMonitors) {
+            if (monitor instanceof VcnValidationMonitor) {
+                ((VcnValidationMonitor) monitor).onVcnValidationStatus(isValidated);
+            }
+        }
+    }
+
     /** Close the evaluator and stop all the underlying network metric monitors */
     public void close() {
-        mHandler.removeCallbacksAndEqualMessages(mCancellationToken);
-
         for (NetworkMetricMonitor monitor : mMetricMonitors) {
             monitor.close();
         }

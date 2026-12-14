@@ -22,27 +22,30 @@ import static android.os.MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT;
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED;
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LOCAL_NETWORK_ACCESS;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
+import android.annotation.RequiresApi;
 import android.app.AppOpsManager;
-import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Looper;
 import android.util.Log;
 import android.util.SparseIntArray;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.server.ConnectivityStatsLog;
+import com.android.server.LocalManagerRegistry;
+import com.android.server.am.ActivityManagerLocal;
 
 import java.io.FileDescriptor;
-import java.util.Objects;
 
 /**
  * LocalNetEventListener reports metrics on local net access. It uses a MessageQueue to listen
  * for events in the ebpf local net note op ring buffer and then calls into native code to consume
  * the ring buffer.
- *
- * @hide
  */
+@RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+@Hide
 public class LocalNetEventListener {
     private static final String TAG = LocalNetEventListener.class.getSimpleName();
     // See {@link android.app.AppOpsManager#OPSTR_ACCESS_LOCAL_NETWORK}
@@ -53,29 +56,31 @@ public class LocalNetEventListener {
     private final Dependencies mDeps;
     private final FileDescriptor mRingbufFd;
     private final Looper mLooper;
-    private final boolean mMetricsEnabled;
-    private final boolean mNoteOpsEnabled;
     private boolean mStarted;
 
-    public LocalNetEventListener(@NonNull Context context, @NonNull Looper looper,
-            boolean metricsEnabled, boolean noteOpsEnabled) {
-        this(new Dependencies(), context, looper, metricsEnabled, noteOpsEnabled);
+    public LocalNetEventListener(@NonNull PackageManager packageManager,
+            @NonNull AppOpsManager appOpsManager, @NonNull Looper looper) {
+        this(new Dependencies(), packageManager, appOpsManager, looper);
     }
 
     @VisibleForTesting
-    public LocalNetEventListener(@NonNull final Dependencies deps, @NonNull Context context,
-            @NonNull Looper looper, boolean metricsEnabled, boolean noteOpsEnabled) {
-        Objects.requireNonNull(context);
-        mPackageManager = context.getPackageManager();
-        mAppOpsManager = context.getSystemService(AppOpsManager.class);
+    public LocalNetEventListener(@NonNull final Dependencies deps,
+            @NonNull PackageManager packageManager, @NonNull AppOpsManager appOpsManager,
+            @NonNull Looper looper) {
+        mPackageManager = packageManager;
+        mAppOpsManager = appOpsManager;
         mDeps = deps;
         mLooper = looper;
-        mMetricsEnabled = metricsEnabled;
-        mNoteOpsEnabled = noteOpsEnabled;
         mRingbufFd = mDeps.getFileDescriptor();
     }
 
     public static class Dependencies {
+        private final ActivityManagerLocal mActivityManagerLocal;
+
+        public Dependencies() {
+            mActivityManagerLocal = LocalManagerRegistry.getManager(ActivityManagerLocal.class);
+        }
+
         public FileDescriptor getFileDescriptor() {
             return nativeGetLocalNetAccessRingbufFd();
         }
@@ -92,16 +97,18 @@ public class LocalNetEventListener {
                     CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LOCAL_NETWORK_ACCESS,
                     eventCount);
         }
+
+        public String[] getPackageNamesForPid(final int pid, final int uid) {
+            return mActivityManagerLocal.getPackageNamesForPid(pid, uid);
+        }
     }
 
     public void start() {
         if (mStarted) {
             return;
         }
-        if (mMetricsEnabled || mNoteOpsEnabled) {
-            mLooper.getQueue().addOnFileDescriptorEventListener(mRingbufFd,
-                    EVENT_INPUT | EVENT_ERROR, this::consumeEvents);
-        }
+        mLooper.getQueue().addOnFileDescriptorEventListener(mRingbufFd,
+                EVENT_INPUT | EVENT_ERROR, this::consumeEvents);
         mStarted = true;
     }
 
@@ -127,12 +134,8 @@ public class LocalNetEventListener {
                     Log.e(TAG, "Received malformed UID/PID list from native layer");
                     return 0;
                 }
-                if (mMetricsEnabled) {
-                    writeStats(uidsPids);
-                }
-                if (mNoteOpsEnabled) {
-                    reportNoteOps(uidsPids);
-                }
+                writeStats(uidsPids);
+                reportNoteOps(uidsPids);
             } catch (Exception e) {
                 Log.e(TAG, "Error consuming local net access ring buffer data", e);
             }
@@ -157,21 +160,30 @@ public class LocalNetEventListener {
     }
 
     private void reportNoteOps(int[] uidsPids) {
-        for (int i = 0; i < uidsPids.length; i += 2) {
+        for (int i = 0; i < uidsPids.length - 1; i += 2) {
             int uid = uidsPids[i];
-            // TODO: use ActivityManagerLocal#getPackageNamesForPid
-            String[] packages = mPackageManager.getPackagesForUid(uid);
-            if (packages == null || packages.length == 0) {
-                // No packages found for this UID
-                continue;
+            int pid = uidsPids[i + 1];
+
+            String packageName = resolvePackageName(uid, pid);
+            if (packageName != null) {
+                mAppOpsManager.noteOpNoThrow(
+                        APP_OP,
+                        uid,
+                        packageName,
+                        null,
+                        null);
             }
-            mAppOpsManager.noteOpNoThrow(
-                    APP_OP,
-                    uid,
-                    packages[0],
-                    null,
-                    null);
         }
+    }
+
+    private String resolvePackageName(int uid, int pid) {
+        String[] packages = mDeps.getPackageNamesForPid(pid, uid);
+        if (packages != null && packages.length > 0) {
+            return packages[0];
+        }
+
+        packages = mPackageManager.getPackagesForUid(uid);
+        return (packages != null && packages.length > 0) ? packages[0] : null;
     }
 
     public static native FileDescriptor nativeGetLocalNetAccessRingbufFd();

@@ -18,6 +18,7 @@ package android.net;
 
 import static android.net.ConnectivityManager.NETID_UNSET;
 
+import android.annotation.Hide;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.os.Build;
 import android.system.ErrnoException;
@@ -38,9 +39,8 @@ import java.util.TreeSet;
 
 /**
  * Native methods for managing network interfaces.
- *
- * @hide
  */
+@Hide
 public class NetworkUtils {
     static {
         System.loadLibrary("framework-connectivity-jni");
@@ -85,6 +85,8 @@ public class NetworkUtils {
         return netHandle == 0L ? NETID_UNSET : Network.fromNetworkHandle(netHandle).getNetId();
     }
 
+    private static native boolean bindProcessToNetworkForHostResolutionHandle(long netHandle);
+
     /**
      * Binds host resolutions performed by this process to the network designated by {@code netId}.
      * {@link #bindProcessToNetwork} takes precedence over this setting.  Passing NETID_UNSET clears
@@ -93,7 +95,9 @@ public class NetworkUtils {
      * @deprecated This is strictly for legacy usage to support startUsingNetworkFeature().
      */
     @Deprecated
-    public native static boolean bindProcessToNetworkForHostResolution(int netId);
+    public static boolean bindProcessToNetworkForHostResolution(int netId) {
+        return bindProcessToNetworkForHostResolutionHandle(new Network(netId).getNetworkHandle());
+    }
 
     private static native int bindSocketToNetworkHandle(FileDescriptor fd, long netHandle);
 
@@ -222,9 +226,9 @@ public class NetworkUtils {
      * @param netmask as a {@code Inet4Address}.
      * @return the network prefix length
      * @throws IllegalArgumentException the specified netmask was not contiguous.
-     * @hide
      * @deprecated use {@link Inet4AddressUtils#netmaskToPrefixLength(Inet4Address)}
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     @Deprecated
     public static int netmaskToPrefixLength(Inet4Address netmask) {
@@ -239,9 +243,9 @@ public class NetworkUtils {
      * but it will throw an IllegalArgumentException in that case.
      * @param addrString
      * @return the InetAddress
-     * @hide
      * @deprecated Use {@link InetAddresses#parseNumericAddress(String)}, if possible.
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P)
     @Deprecated
     public static InetAddress numericToInetAddress(String addrString)
@@ -260,8 +264,8 @@ public class NetworkUtils {
 
     /**
      * Utility method to parse strings such as "192.0.2.5/24" or "2001:db8::cafe:d00d/64".
-     * @hide
      */
+    @Hide
     public static Pair<InetAddress, Integer> parseIpAndMask(String ipAndMaskString) {
         InetAddress address = null;
         int prefixLength = -1;
@@ -284,11 +288,11 @@ public class NetworkUtils {
 
     /**
      * Utility method to parse strings such as "192.0.2.5/24" or "2001:db8::cafe:d00d/64".
-     * @hide
      *
      * @deprecated This method is used only for IpPrefix and LinkAddress. Since Android S, use
      *             {@link #parseIpAndMask(String)}, if possible.
      */
+    @Hide
     @Deprecated
     public static Pair<InetAddress, Integer> legacyParseIpAndMask(String ipAndMaskString) {
         InetAddress address = null;

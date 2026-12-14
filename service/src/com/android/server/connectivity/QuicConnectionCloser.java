@@ -22,26 +22,32 @@ import static android.system.OsConstants.SO_SNDTIMEO;
 
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED;
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_LOST_ACCESS;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_REGISTRATION_FAILED;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_REGISTRATION_SUCCESS;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SEND_PAYLOAD_FAILED;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_NETWORK_GONE;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_SOCKET_GONE;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_SOURCE_ADDR_GONE;
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SOCKET_DESTROY;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SOCKET_DESTROY_FAILED;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_UNREGISTRATION_SUCCESS;
+import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_UNREGISTRATION_FAILED;
 
 import android.annotation.NonNull;
 import android.annotation.TargetApi;
 import android.net.Network;
 import android.net.NetworkUtils;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.ParcelFileDescriptor;
-import android.os.Process;
-import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.StructTimeval;
 import android.util.ArrayMap;
 import android.util.IndentingPrintWriter;
 import android.util.Log;
-import android.util.SparseArray;
 
-import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.net.module.util.HandlerUtils;
 import com.android.net.module.util.SharedLog;
@@ -57,6 +63,7 @@ import java.io.InterruptedIOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -76,30 +83,16 @@ public class QuicConnectionCloser {
     // concurrently.
     private static final int MAX_REGISTERED_QUIC_CONNECTION_CLOSE_INFO = 1000;
 
-    // Minimum interval to report metrics.
-    // This is to avoid generating an excessive amount of stats. An arbitrary number
-    // between a few seconds and a few minutes would be reasonable.
-    private static final int METRICS_INTERVAL_MS = 60_000; // 1 min
-
     private final Handler mHandler;
 
-    // Reference to ConnectivityService#mNetworkForNetId, must be synchronized on itself.
+    // Reference to ConnectivityService#mNetworkAgentInfos
     // mHandler in this class is associated with the ConnectivityService handler thread.
-    // The only code that can update mNetworkForNetId runs on that thread, so no entries can be
+    // The only code that can update mNetworkAgentInfos runs on that thread, so no entries can be
     // updated while the code in this class is running on mHandler thread.
-    @GuardedBy("mNetworkForNetId")
-    private final SparseArray<NetworkAgentInfo> mNetworkForNetId;
+    private final Map<Network, NetworkAgentInfo> mNetworkAgentInfos;
 
     @NonNull
     private final Dependencies mDeps;
-
-    // Counts QUIC connection close due to lost network access
-    private int mLostAccessCloseCount;
-    // Counts QUIC connection close due to socket destroy
-    private int mSocketDestroyCloseCount;
-    // Last timestamp when connection close metrics were reported
-    // -1 if never reported
-    private long mLastMetricsReportTimeMs;
 
     /**
      * Class to store the necessary information for closing a QUIC connection.
@@ -148,12 +141,13 @@ public class QuicConnectionCloser {
         public void sendQuicConnectionClosePayload(final Network network,
                 final InetSocketAddress src, final InetSocketAddress dst, final byte[] payload)
                 throws IOException, ErrnoException {
-            final DatagramSocket socket = new DatagramSocket(src);
-            network.bindSocket(socket);
-            socket.connect(dst);
-            Os.setsockoptTimeval(socket.getFileDescriptor$(), SOL_SOCKET, SO_SNDTIMEO,
-                    StructTimeval.fromMillis(SOCKET_WRITE_TIMEOUT_MS));
-            Os.write(socket.getFileDescriptor$(), payload, 0 /* byteOffset */, payload.length);
+            try (DatagramSocket socket = new DatagramSocket(src)) {
+                network.bindSocket(socket);
+                socket.connect(dst);
+                Os.setsockoptTimeval(socket.getFileDescriptor$(), SOL_SOCKET, SO_SNDTIMEO,
+                        StructTimeval.fromMillis(SOCKET_WRITE_TIMEOUT_MS));
+                Os.write(socket.getFileDescriptor$(), payload, 0 /* byteOffset */, payload.length);
+            }
         }
 
         /**
@@ -204,39 +198,30 @@ public class QuicConnectionCloser {
         }
 
         /**
-         *  Call {@link SystemClock#elapsedRealtime}
-         */
-        public long getElapsedRealtime() {
-            return SystemClock.elapsedRealtime();
-        }
-
-        /**
          * Write CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED metrics
          */
-        public void writeStats(final int eventType, final int eventCount) {
+        public void writeStats(final int uid, final int eventType) {
             ConnectivityStatsLog.write_non_chained(CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED,
-                    Process.SYSTEM_UID,
+                    uid,
                     null,
                     eventType,
-                    eventCount);
+                    1);
         }
     }
 
-    public QuicConnectionCloser(final SparseArray<NetworkAgentInfo> networkForNetId,
+    public QuicConnectionCloser(
+            final Map<Network, NetworkAgentInfo> networkAgentInfos,
             final Handler handler) {
-        this(networkForNetId, handler, new Dependencies());
+        this(networkAgentInfos, handler, new Dependencies());
     }
 
     @VisibleForTesting
-    public QuicConnectionCloser(final SparseArray<NetworkAgentInfo> networkForNetId,
+    public QuicConnectionCloser(
+            final Map<Network, NetworkAgentInfo> networkAgentInfos,
             final Handler handler, final Dependencies deps) {
-        mNetworkForNetId = networkForNetId;
+        mNetworkAgentInfos = Collections.unmodifiableMap(networkAgentInfos);
         mHandler = handler;
         mDeps = deps;
-
-        mLostAccessCloseCount = 0;
-        mSocketDestroyCloseCount = 0;
-        mLastMetricsReportTimeMs = -1;
 
         // handleUdpSocketDestroy must be posted to the thread to avoid racing with
         // handleUnregisterQuicConnectionCloseInfo, even though they both run on the same thread.
@@ -266,29 +251,6 @@ public class QuicConnectionCloser {
         HandlerUtils.ensureRunningOnHandlerThread(mHandler);
     }
 
-    private void maybeReportMetricsAndReset() {
-        if (mLostAccessCloseCount == 0 && mSocketDestroyCloseCount == 0) {
-            return;
-        }
-        final long now = mDeps.getElapsedRealtime();
-        // Report metrics if the interval has passed, or if this is the first time.
-        if (mLastMetricsReportTimeMs == -1 ||
-                now - mLastMetricsReportTimeMs >= METRICS_INTERVAL_MS) {
-            if (mLostAccessCloseCount != 0) {
-                mDeps.writeStats(
-                        CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_LOST_ACCESS,
-                        mLostAccessCloseCount);
-                mLostAccessCloseCount = 0;
-            }
-            if (mSocketDestroyCloseCount != 0) {
-                mDeps.writeStats(CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SOCKET_DESTROY,
-                        mSocketDestroyCloseCount);
-                mSocketDestroyCloseCount = 0;
-            }
-            mLastMetricsReportTimeMs = now;
-        }
-    }
-
     /**
      * Close registered QUIC connection by uids
      *
@@ -302,18 +264,30 @@ public class QuicConnectionCloser {
             final QuicConnectionCloseInfo info = it.next().getValue();
             if (uids.contains(info.uid)) {
                 if (closeQuicConnection(info, true /* destroySocket */)) {
-                    mLostAccessCloseCount++;
+                    mDeps.writeStats(
+                            info.uid,
+                            CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_LOST_ACCESS);
                 }
                 it.remove();
             }
         }
-        maybeReportMetricsAndReset();
+    }
+
+    /**
+     * Returns whether the UID is bypassing a non-bypassable VPN on the specified network.
+     */
+    private boolean isBypassingNonBypassableVpn(int uid, int netId) {
+        for (final NetworkAgentInfo nai : mNetworkAgentInfos.values()) {
+            if (nai.isVPN() && nai.networkCapabilities.appliesToUid(uid)
+                    && !nai.netAgentConfig().allowBypass) {
+                return nai.network().netId != netId;
+            }
+        }
+        return false;
     }
 
     private NetworkAgentInfo getNetworkAgentInfoForNetId(int netId) {
-        synchronized (mNetworkForNetId) {
-            return mNetworkForNetId.get(netId);
-        }
+        return mNetworkAgentInfos.get(new Network(netId));
     }
 
     /**
@@ -324,8 +298,16 @@ public class QuicConnectionCloser {
         ensureRunningOnHandlerThread();
 
         Log.d(TAG, "Close QUIC socket for " + info + ", destroySocket=" + destroySocket);
+        if (isBypassingNonBypassableVpn(info.uid, info.netId)) return false;
+
         final NetworkAgentInfo nai = getNetworkAgentInfoForNetId(info.netId);
-        if (nai == null) return false; // The network has gone away already
+        if (nai == null) {
+            // The network has gone away already
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_NETWORK_GONE);
+            return false;
+        }
 
         final boolean isLoopbackConnection = info.dst.getAddress().isLoopbackAddress();
         final boolean lpContainsSourceAddress =
@@ -333,6 +315,9 @@ public class QuicConnectionCloser {
         if (!isLoopbackConnection && !lpContainsSourceAddress) {
             // The device should not send a packet with an unused source address.
             // Loopback connections are closed exceptionally to simplify device local testing.
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_SOURCE_ADDR_GONE);
             return false;
         }
 
@@ -343,9 +328,15 @@ public class QuicConnectionCloser {
                 if (e instanceof ErrnoException && ((ErrnoException) e).errno == ENOENT) {
                     // This can happen if the socket is already closed, but unregister message is
                     // not processed yet.
+                    mDeps.writeStats(
+                            info.uid,
+                            CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SKIPPED_SOCKET_GONE);
                     return false;
                 }
                 Log.e(TAG, "Failed to destroy QUIC socket for " + info + ": " + e);
+                mDeps.writeStats(
+                        info.uid,
+                        CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SOCKET_DESTROY_FAILED);
                 return false;
             }
         }
@@ -355,6 +346,9 @@ public class QuicConnectionCloser {
         } catch (ErrnoException | IOException e) {
             Log.e(TAG, "Failed to send registered QUIC connection close payload for "
                     + info + ": " + e);
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SEND_PAYLOAD_FAILED);
             return false;
         }
         return true;
@@ -379,9 +373,10 @@ public class QuicConnectionCloser {
         // closed before the socket was unregistered.
         // This can happen if the app crashes or is killed.
         if (closeQuicConnection(info, false /* destroySocket */)) {
-            mSocketDestroyCloseCount++;
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_SOCKET_DESTROY);
         }
-        maybeReportMetricsAndReset();
     }
 
     /**
@@ -392,14 +387,25 @@ public class QuicConnectionCloser {
     private void handleRegisterQuicConnectionCloseInfo(final QuicConnectionCloseInfo info) {
         ensureRunningOnHandlerThread();
 
+        if (isBypassingNonBypassableVpn(info.uid, info.netId)) {
+            Log.d(TAG, "Skip registration for UID " + info.uid + " due to non-bypassable VPN");
+            return;
+        }
+
         if (mRegisteredQuicConnectionCloseInfos.size()
                 >= MAX_REGISTERED_QUIC_CONNECTION_CLOSE_INFO) {
             Log.e(TAG, "Failed to register QUIC connection close information."
                     + " number of registered information exceeded "
                     + MAX_REGISTERED_QUIC_CONNECTION_CLOSE_INFO);
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_REGISTRATION_FAILED);
             return;
         }
         mRegisteredQuicConnectionCloseInfos.put(info.cookie, info);
+        mDeps.writeStats(
+                info.uid,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_REGISTRATION_SUCCESS);
     }
 
     // TODO: Use OsConstants.SO_MARK once this API is available
@@ -431,6 +437,9 @@ public class QuicConnectionCloser {
             mHandler.post(() -> handleRegisterQuicConnectionCloseInfo(info));
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to register QUIC connection close information", e);
+            mDeps.writeStats(
+                    uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_REGISTRATION_FAILED);
         } finally {
             // |pfd| must remain open until the message is posted to the handler thread, because
             // doing so ensures that the socket is not closed even if the app calls close().
@@ -454,7 +463,12 @@ public class QuicConnectionCloser {
     private void handleUnregisterQuicConnectionCloseInfo(final long cookie) {
         ensureRunningOnHandlerThread();
 
-        mRegisteredQuicConnectionCloseInfos.remove(cookie);
+        final QuicConnectionCloseInfo info = mRegisteredQuicConnectionCloseInfos.remove(cookie);
+        if (info != null) {
+            mDeps.writeStats(
+                    info.uid,
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_UNREGISTRATION_SUCCESS);
+        }
     }
 
     /**
@@ -468,6 +482,9 @@ public class QuicConnectionCloser {
             mHandler.post(() -> handleUnregisterQuicConnectionCloseInfo(cookie));
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to unregister QUIC connection close information: " + e);
+            mDeps.writeStats(
+                    Binder.getCallingUid(),
+                    CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_QUIC_CONNECTION_CLOSE_UNREGISTRATION_FAILED);
         } finally {
             // |pfd| must be closed after posting the message to the handler thread to avoid the
             // threading issue with SkDestroyListener.

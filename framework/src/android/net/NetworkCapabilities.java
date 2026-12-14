@@ -23,6 +23,7 @@ import static com.android.net.module.util.FrameworkConnectivityStatsLog.CORE_NET
 import static com.android.net.module.util.FrameworkConnectivityStatsLog.CORE_NETWORKING_TERRIBLE_ERROR_OCCURRED__ERROR_TYPE__TYPE_SPECIFIER_REDACTION_REFLECTION_ERROR;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.LongDef;
 import android.annotation.NonNull;
@@ -136,10 +137,9 @@ public final class NetworkCapabilities implements Parcelable {
      * Mechanism to support redaction of fields in NetworkCapabilities that are guarded by specific
      * app permissions.
      **/
+
     /**
      * Don't redact any fields since the receiving app holds all the necessary permissions.
-     *
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final long REDACT_NONE = 0;
@@ -150,7 +150,6 @@ public final class NetworkCapabilities implements Parcelable {
      * is off.
      *
      * @see android.Manifest.permission#ACCESS_FINE_LOCATION
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final long REDACT_FOR_ACCESS_FINE_LOCATION = 1 << 0;
@@ -160,7 +159,6 @@ public final class NetworkCapabilities implements Parcelable {
      * permission since the receiving app does not hold this permission.
      *
      * @see android.Manifest.permission#LOCAL_MAC_ADDRESS
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final long REDACT_FOR_LOCAL_MAC_ADDRESS = 1 << 1;
@@ -171,7 +169,6 @@ public final class NetworkCapabilities implements Parcelable {
      * permission since the receiving app does not hold this permission.
      *
      * @see android.Manifest.permission#NETWORK_SETTINGS
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final long REDACT_FOR_NETWORK_SETTINGS = 1 << 2;
@@ -181,18 +178,17 @@ public final class NetworkCapabilities implements Parcelable {
      * permission since the receiving app does not hold this permission.
      *
      * @see android.Manifest.permission#THREAD_NETWORK_PRIVILEGED
-     * @hide for only {@code ThreadNetworkSpecifier} which is in the same module
      */
+    @Hide
     public static final long REDACT_FOR_THREAD_NETWORK_PRIVILEGED = 1 << 3;
 
     /**
      * Redact all fields in this object that require any relevant permission.
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final long REDACT_ALL = -1L;
 
-    /** @hide */
+    @Hide
     @LongDef(flag = true, prefix = { "REDACT_" }, value = {
             REDACT_NONE,
             REDACT_FOR_ACCESS_FINE_LOCATION,
@@ -252,7 +248,7 @@ public final class NetworkCapabilities implements Parcelable {
      */
     public static final int NET_ENTERPRISE_ID_5 = 5;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "NET_CAPABILITY_ENTERPRISE_SUB_LEVEL" }, value = {
             NET_ENTERPRISE_ID_1,
@@ -287,8 +283,8 @@ public final class NetworkCapabilities implements Parcelable {
      * prefer getEnterpriseIds/hasEnterpriseId.
      *
      * @return the internal, version-dependent int representing enterprise ids
-     * @hide
      */
+    @Hide
     public int getEnterpriseIdsInternal() {
         return mEnterpriseId;
     }
@@ -343,8 +339,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param nc Original NetworkCapabilities
      * @param redactions bitmask of redactions that needs to be performed on this new instance of
      *                   {@link NetworkCapabilities}.
-     * @hide
      */
+    @Hide
     public NetworkCapabilities(@Nullable NetworkCapabilities nc, @RedactionType long redactions) {
         if (nc != null) {
             set(nc);
@@ -362,8 +358,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Completely clears the contents of this object, removing even the capabilities that are set
      * by default when the object is constructed.
-     * @hide
      */
+    @Hide
     public void clearAll() {
         mNetworkCapabilities = mTransportTypes = mForbiddenNetworkCapabilities = 0;
         mLinkUpBandwidthKbps = mLinkDownBandwidthKbps = LINK_BANDWIDTH_UNSPECIFIED;
@@ -389,8 +385,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Set all contents of this object to the contents of a NetworkCapabilities.
      *
      * @param nc Original NetworkCapabilities
-     * @hide
      */
+    @Hide
     public void set(@NonNull NetworkCapabilities nc) {
         mNetworkCapabilities = nc.mNetworkCapabilities;
         mTransportTypes = nc.mTransportTypes;
@@ -433,7 +429,7 @@ public final class NetworkCapabilities implements Parcelable {
      */
     private long mForbiddenNetworkCapabilities;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "NET_CAPABILITY_" }, value = {
             NET_CAPABILITY_MMS,
@@ -475,6 +471,7 @@ public final class NetworkCapabilities implements Parcelable {
             NET_CAPABILITY_LOCAL_NETWORK,
             NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED,
             NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS,
+            NET_CAPABILITY_SATELLITE_MESSAGING,
     })
     public @interface NetCapability { }
 
@@ -624,7 +621,6 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Indicates that traffic that goes through this network is paid by oem. For example,
      * this network can be used by system apps to upload telemetry data.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_OEM_PAID = 22;
@@ -637,7 +633,6 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Indicates that this network was tested to only provide partial connectivity.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_PARTIAL_CONNECTIVITY = 24;
@@ -656,7 +651,6 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Indicates that this network is private to the OEM and meant only for OEM use.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_OEM_PRIVATE = 26;
@@ -664,8 +658,6 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Indicates this is an internal vehicle network, meant to communicate with other
      * automotive systems.
-     *
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_VEHICLE_INTERNAL = 27;
@@ -680,7 +672,6 @@ public final class NetworkCapabilities implements Parcelable {
      * Applications that want to know about a Virtual Carrier Network's underlying networks,
      * for example to use them for multipath purposes, should remove this bit from their network
      * requests ; the system will not add it back once removed.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_NOT_VCN_MANAGED = 28;
@@ -696,14 +687,12 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Indicates that this network has ability to access the carrier's Virtual Sim service.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_VSIM = 30;
 
     /**
      * Indicates that this network has ability to support Bearer Independent Protol.
-     * @hide
      */
     @SystemApi
     public static final int NET_CAPABILITY_BIP = 31;
@@ -806,7 +795,17 @@ public final class NetworkCapabilities implements Parcelable {
             .FLAG_NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS)
     public static final int NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS = 38;
 
-    private static final int MAX_NET_CAPABILITY = NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS;
+    /**
+     * Indicates that this network is available for use by messaging applications.
+     *
+     * This capability is used by the system to manage access to restricted
+     * satellite networks for the default messaging application.
+     */
+    @FlaggedApi(com.android.tethering.flags.Flags
+            .FLAG_NET_CAPABILITY_SATELLITE_MESSAGING)
+    public static final int NET_CAPABILITY_SATELLITE_MESSAGING = 39;
+
+    private static final int MAX_NET_CAPABILITY = NET_CAPABILITY_SATELLITE_MESSAGING;
 
     // Set all bits up to the MAX_NET_CAPABILITY-th bit
     private static final long ALL_VALID_CAPABILITIES = (2L << MAX_NET_CAPABILITY) - 1;
@@ -864,8 +863,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Capabilities that are managed by ConnectivityService.
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public static final long CONNECTIVITY_MANAGED_CAPABILITIES =
             (1L << NET_CAPABILITY_VALIDATED) |
@@ -912,8 +911,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param capability the capability to be added.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities addCapability(@NetCapability int capability) {
         // If the given capability was previously added to the list of forbidden capabilities
         // then the capability will also be removed from the list of forbidden capabilities.
@@ -939,8 +938,8 @@ public final class NetworkCapabilities implements Parcelable {
      * it will be removed from the list of required capabilities as well.
      *
      * @see #addCapability(int)
-     * @hide
      */
+    @Hide
     public void addForbiddenCapability(@NetCapability int capability) {
         if (!isValidCapability(capability)) {
             Log.e(TAG, "addForbiddenCapability is called with invalid capability: " + capability);
@@ -956,8 +955,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param capability the capability to be removed.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities removeCapability(@NetCapability int capability) {
         if (!isValidCapability(capability)) {
             Log.e(TAG, "removeCapability is called with invalid capability: " + capability);
@@ -974,8 +973,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param capability the capability to be removed.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities removeForbiddenCapability(@NetCapability int capability) {
         if (!isValidCapability(capability)) {
             Log.e(TAG,
@@ -989,8 +988,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Removes all forbidden capabilities from this {@link NetworkCapabilities} instance.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities removeAllForbiddenCapabilities() {
         mForbiddenNetworkCapabilities = 0;
         return this;
@@ -999,8 +998,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Sets (or clears) the given capability on this {@link NetworkCapabilities}
      * instance.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setCapability(@NetCapability int capability,
             boolean value) {
         if (value) {
@@ -1018,8 +1017,8 @@ public final class NetworkCapabilities implements Parcelable {
      * prefer getCapabilities/hasCapability.
      *
      * @return an internal, version-dependent int representing the capabilities
-     * @hide
      */
+    @Hide
     public long getCapabilitiesInternal() {
         return mNetworkCapabilities;
     }
@@ -1037,8 +1036,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Gets all the forbidden capabilities set on this {@code NetworkCapability} instance.
      *
      * @return an array of forbidden capability values for this instance.
-     * @hide
      */
+    @Hide
     @NonNull
     // TODO : @FlaggedApi(Flags.FLAG_FORBIDDEN_CAPABILITY) and public
     public @NetCapability int[] getForbiddenCapabilities() {
@@ -1049,9 +1048,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Sets all the capabilities set on this {@code NetworkCapability} instance.
      * This overwrites any existing capabilities.
-     *
-     * @hide
      */
+    @Hide
     public void setCapabilities(@NetCapability int[] capabilities,
             @NetCapability int[] forbiddenCapabilities) {
         mNetworkCapabilities = BitUtils.packBits(capabilities);
@@ -1060,8 +1058,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * @deprecated use {@link #setCapabilities(int[], int[])}
-     * @hide
      */
+    @Hide
     @Deprecated
     public void setCapabilities(@NetCapability int[] capabilities) {
         setCapabilities(capabilities, new int[] {});
@@ -1074,8 +1072,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param enterpriseId the enterprise capability identifier to be added.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities addEnterpriseId(
             @EnterpriseId int enterpriseId) {
         checkValidEnterpriseId(enterpriseId);
@@ -1089,8 +1087,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param enterpriseId the enterprise capability identifier to be removed.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     private @NonNull NetworkCapabilities removeEnterpriseId(
             @EnterpriseId  int enterpriseId) {
         checkValidEnterpriseId(enterpriseId);
@@ -1103,9 +1101,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Set the underlying networks of this network.
      *
      * @param networks The underlying networks of this network.
-     *
-     * @hide
      */
+    @Hide
     public void setUnderlyingNetworks(@Nullable List<Network> networks) {
         mUnderlyingNetworks =
                 (networks == null) ? null : Collections.unmodifiableList(new ArrayList<>(networks));
@@ -1123,8 +1120,6 @@ public final class NetworkCapabilities implements Parcelable {
      *         networks or it doesn't run on any of the available networks.</li>
      *         <li>The list can contain multiple underlying networks, e.g. a VPN running over
      *         multiple networks at the same time.</li>
-     *
-     * @hide
      */
     @SuppressLint("NullableCollection")
     @Nullable
@@ -1153,7 +1148,6 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param capability the capability to be tested for.
      * @return {@code true} if this capability is set forbidden on this instance.
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     // TODO : @FlaggedApi(Flags.FLAG_FORBIDDEN_CAPABILITY) and public
@@ -1164,8 +1158,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Check if this NetworkCapabilities has connectivity-managed capabilities or not.
-     * @hide
      */
+    @Hide
     public boolean hasConnectivityManagedCapability() {
         return (mNetworkCapabilities & CONNECTIVITY_MANAGED_CAPABILITIES) != 0
                 || mForbiddenNetworkCapabilities != 0;
@@ -1177,7 +1171,6 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param capability The capability to get the carrier-name of.
      * @return The carrier-name of the capability, or null if it doesn't exist.
-     * @hide
      */
     @SystemApi
     public static @Nullable String getCapabilityCarrierName(@NetCapability int capability) {
@@ -1192,9 +1185,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Convenience function that returns a human-readable description of the first mutable
      * capability we find. Used to present an error message to apps that request mutable
      * capabilities.
-     *
-     * @hide
      */
+    @Hide
     public @Nullable String describeFirstNonRequestableCapability() {
         final long nonRequestable = (mNetworkCapabilities | mForbiddenNetworkCapabilities)
                 & NON_REQUESTABLE_CAPABILITIES;
@@ -1243,7 +1235,7 @@ public final class NetworkCapabilities implements Parcelable {
                 && ((requestedForbiddenCapabilities & providedCapabilities) == 0);
     }
 
-    /** @hide */
+    @Hide
     public boolean equalsNetCapabilities(@NonNull NetworkCapabilities nc) {
         return (nc.mNetworkCapabilities == this.mNetworkCapabilities)
                 && (nc.mForbiddenNetworkCapabilities == this.mForbiddenNetworkCapabilities);
@@ -1258,9 +1250,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Removes the NET_CAPABILITY_NOT_RESTRICTED capability if inferring the network is restricted.
-     *
-     * @hide
      */
+    @Hide
     public void maybeMarkCapabilitiesRestricted() {
         if (NetworkCapabilitiesUtils.inferRestrictedCapability(mNetworkCapabilities)) {
             removeCapability(NET_CAPABILITY_NOT_RESTRICTED);
@@ -1270,8 +1261,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * @see #restrictCapabilitiesForTestNetwork(int)
      * @deprecated Use {@link #restrictCapabilitiesForTestNetwork(int)} (without the typo) instead.
-     * @hide
      */
+    @Hide
     @Deprecated
     public void restrictCapabilitesForTestNetwork(int creatorUid) {
         // Do not remove without careful consideration: this method has a typo in its name but is
@@ -1283,8 +1274,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Test networks have strong restrictions on what capabilities they can have. Enforce these
      * restrictions.
-     * @hide
      */
+    @Hide
     public void restrictCapabilitiesForTestNetwork(int creatorUid) {
         final long originalCapabilities = mNetworkCapabilities;
         final long originalTransportTypes = mTransportTypes;
@@ -1343,7 +1334,7 @@ public final class NetworkCapabilities implements Parcelable {
      */
     private long mTransportTypes;
 
-    /** @hide */
+    @Hide
     // LINT.IfChange
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "TRANSPORT_" }, value = {
@@ -1399,8 +1390,6 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Indicates this network uses a Test-only virtual interface as a transport.
-     *
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public static final int TRANSPORT_TEST = 7;
@@ -1421,9 +1410,10 @@ public final class NetworkCapabilities implements Parcelable {
     @FlaggedApi(Flags.FLAG_SUPPORT_TRANSPORT_SATELLITE)
     public static final int TRANSPORT_SATELLITE = 10;
 
-    /** @hide */
+    @Hide
     public static final int MIN_TRANSPORT = TRANSPORT_CELLULAR;
-    /** @hide */
+
+    @Hide
     public static final int MAX_TRANSPORT = TRANSPORT_SATELLITE;
 
     private static final int ALL_VALID_TRANSPORTS;
@@ -1435,7 +1425,7 @@ public final class NetworkCapabilities implements Parcelable {
         ALL_VALID_TRANSPORTS = transports;
     }
 
-    /** @hide */
+    @Hide
     public static boolean isValidTransport(@Transport int transportType) {
         return (MIN_TRANSPORT <= transportType) && (transportType <= MAX_TRANSPORT);
     }
@@ -1475,8 +1465,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param transportType the transport type to be added.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities addTransportType(@Transport int transportType) {
         checkValidTransportType(transportType);
         mTransportTypes |= 1 << transportType;
@@ -1489,8 +1479,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param transportType the transport type to be removed.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities removeTransportType(@Transport int transportType) {
         checkValidTransportType(transportType);
         mTransportTypes &= ~(1 << transportType);
@@ -1501,9 +1491,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Sets (or clears) the given transport on this {@link NetworkCapabilities}
      * instance.
-     *
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setTransportType(@Transport int transportType,
             boolean value) {
         if (value) {
@@ -1518,7 +1507,6 @@ public final class NetworkCapabilities implements Parcelable {
      * Gets all the transports set on this {@code NetworkCapability} instance.
      *
      * @return an array of transport type values for this instance.
-     * @hide
      */
     @SystemApi
     @NonNull public @Transport int[] getTransportTypes() {
@@ -1531,8 +1519,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Prefer getTransportTypes/hasTransportType if not immediately collapsing back into a scalar.
      *
      * @return a long integer representing the transport types.
-     * @hide
      */
+    @Hide
     public long getTransportTypesInternal() {
         return mTransportTypes;
     }
@@ -1540,9 +1528,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Sets all the transports set on this {@code NetworkCapability} instance.
      * This overwrites any existing transports.
-     *
-     * @hide
      */
+    @Hide
     public void setTransportTypes(@Transport int[] transportTypes) {
         mTransportTypes = BitUtils.packBits(transportTypes);
     }
@@ -1559,8 +1546,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Returns true iff this NetworkCapabilities has the specified transport and no other.
-     * @hide
      */
+    @Hide
     public boolean hasSingleTransport(@Transport int transportType) {
         return mTransportTypes == (1 << transportType);
     }
@@ -1571,8 +1558,8 @@ public final class NetworkCapabilities implements Parcelable {
      * If this NC has the passed transport and no other, this method returns true.
      * If this NC has the passed transport, TRANSPORT_TEST and no other, this method returns true.
      * Otherwise, this method returns false.
-     * @hide
      */
+    @Hide
     public boolean hasSingleTransportBesidesTest(@Transport int transportType) {
         return (mTransportTypes & ~(1 << TRANSPORT_TEST)) == (1 << transportType);
     }
@@ -1582,7 +1569,7 @@ public final class NetworkCapabilities implements Parcelable {
                 || ((this.mTransportTypes & nc.mTransportTypes) != 0));
     }
 
-    /** @hide */
+    @Hide
     public boolean equalsTransportTypes(NetworkCapabilities nc) {
         return (nc.mTransportTypes == this.mTransportTypes);
     }
@@ -1623,8 +1610,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Set the UID of the owner app.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setOwnerUid(final int uid) {
         mOwnerUid = uid;
         return this;
@@ -1711,8 +1698,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param administratorUids the UIDs to be set as administrators of this Network.
      * @throws IllegalArgumentException if duplicate UIDs are contained in administratorUids
      * @see #mAdministratorUids
-     * @hide
      */
+    @Hide
     @NonNull
     public NetworkCapabilities setAdministratorUids(@NonNull final int[] administratorUids) {
         mAdministratorUids = Arrays.copyOf(administratorUids, administratorUids.length);
@@ -1734,7 +1721,6 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @return the int[] of UIDs that are administrators of this Network
      * @see #mAdministratorUids
-     * @hide
      */
     @NonNull
     @SystemApi
@@ -1748,9 +1734,8 @@ public final class NetworkCapabilities implements Parcelable {
      * <p>The administrator UIDs must be in sorted order.
      *
      * <p>nc is assumed non-null. Else, NPE.
-     *
-     * @hide
      */
+    @Hide
     @VisibleForTesting(visibility = PRIVATE)
     public boolean equalsAdministratorUids(@NonNull final NetworkCapabilities nc) {
         return Arrays.equals(mAdministratorUids, nc.mAdministratorUids);
@@ -1758,8 +1743,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Value indicating that link bandwidth is unspecified.
-     * @hide
      */
+    @Hide
     public static final int LINK_BANDWIDTH_UNSPECIFIED = 0;
 
     /**
@@ -1777,8 +1762,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @see Builder#setLinkUpstreamBandwidthKbps
      *
      * @param upKbps the estimated first hop upstream (device to network) bandwidth.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setLinkUpstreamBandwidthKbps(int upKbps) {
         mLinkUpBandwidthKbps = upKbps;
         return this;
@@ -1801,8 +1786,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @see Builder#setLinkUpstreamBandwidthKbps
      *
      * @param downKbps the estimated first hop downstream (network to device) bandwidth.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setLinkDownstreamBandwidthKbps(int downKbps) {
         mLinkDownBandwidthKbps = downKbps;
         return this;
@@ -1826,7 +1811,8 @@ public final class NetworkCapabilities implements Parcelable {
         return (this.mLinkUpBandwidthKbps == nc.mLinkUpBandwidthKbps
                 && this.mLinkDownBandwidthKbps == nc.mLinkDownBandwidthKbps);
     }
-    /** @hide */
+
+    @Hide
     public static int minBandwidth(int a, int b) {
         if (a == LINK_BANDWIDTH_UNSPECIFIED)  {
             return b;
@@ -1836,7 +1822,8 @@ public final class NetworkCapabilities implements Parcelable {
             return Math.min(a, b);
         }
     }
-    /** @hide */
+
+    @Hide
     public static int maxBandwidth(int a, int b) {
         return Math.max(a, b);
     }
@@ -1854,8 +1841,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param networkSpecifier A concrete, parcelable framework class that extends
      *                         NetworkSpecifier.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setNetworkSpecifier(
             @NonNull NetworkSpecifier networkSpecifier) {
         if (networkSpecifier != null
@@ -1886,8 +1873,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param transportInfo A concrete, parcelable framework class that extends
      * {@link TransportInfo}.
      * @return This NetworkCapabilities instance, to facilitate chaining.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setTransportInfo(@NonNull TransportInfo transportInfo) {
         mTransportInfo = transportInfo;
         return this;
@@ -1953,8 +1940,8 @@ public final class NetworkCapabilities implements Parcelable {
      * no effect when requesting a callback.
      *
      * @param signalStrength the bearer-specific signal strength.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setSignalStrength(int signalStrength) {
         mSignalStrength = signalStrength;
         return this;
@@ -1962,9 +1949,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Returns {@code true} if this object specifies a signal strength.
-     *
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public boolean hasSignalStrength() {
         return mSignalStrength > SIGNAL_STRENGTH_UNSPECIFIED;
@@ -2019,15 +2005,14 @@ public final class NetworkCapabilities implements Parcelable {
      * their own (like requiring sortedness or no overlap) they need to enforce it
      * themselves. Some of the internal methods also assume this is normalized as in no adjacent
      * or overlapping ranges are present.
-     *
-     * @hide
      */
+    @Hide
     private ArraySet<UidRange> mUids = null;
 
     /**
      * Convenience method to set the UIDs this network applies to to a single UID.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setSingleUid(int uid) {
         mUids = new ArraySet<>(1);
         mUids.add(new UidRange(uid, uid));
@@ -2037,8 +2022,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Set the list of UIDs this network applies to.
      * This makes a copy of the set so that callers can't modify it after the call.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setUids(@Nullable Set<Range<Integer>> uids) {
         mUids = UidRange.fromIntRanges(uids);
         return this;
@@ -2050,7 +2035,6 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @return the list of UIDs this network applies to. If {@code null}, then the network applies
      *         to all UIDs.
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @SuppressLint("NullableCollection")
@@ -2061,8 +2045,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Get the list of UIDs this network applies to.
      * This returns a copy of the set so that callers can't modify the original object.
-     * @hide
      */
+    @Hide
     public @Nullable Set<UidRange> getUidRanges() {
         if (mUids == null) return null;
 
@@ -2071,8 +2055,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Test whether this network applies to this UID.
-     * @hide
      */
+    @Hide
     public boolean appliesToUid(int uid) {
         if (null == mUids) return true;
         for (UidRange range : mUids) {
@@ -2094,9 +2078,8 @@ public final class NetworkCapabilities implements Parcelable {
      * often.
      * <p>
      * nc is assumed nonnull, else NPE.
-     *
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public boolean equalsUids(@NonNull NetworkCapabilities nc) {
         return UidRange.hasSameUids(nc.mUids, mUids);
@@ -2117,8 +2100,8 @@ public final class NetworkCapabilities implements Parcelable {
      * <p>
      * nc is assumed nonnull. Else, NPE.
      * @see #appliesToUid
-     * @hide
      */
+    @Hide
     public boolean satisfiedByUids(@NonNull NetworkCapabilities nc) {
         if (null == nc.mUids || null == mUids) return true; // The network satisfies everything.
         for (UidRange requiredRange : mUids) {
@@ -2136,8 +2119,8 @@ public final class NetworkCapabilities implements Parcelable {
      * within one of the ranges this network applies to. If the ranges are not normalized,
      * this method may return false even though all required UIDs are covered because no
      * single range contained them all.
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public boolean appliesToUidRange(@NonNull UidRange requiredRange) {
         if (null == mUids) return true;
@@ -2164,16 +2147,16 @@ public final class NetworkCapabilities implements Parcelable {
      * subscription. Failure to comply with these rules will see this member cleared.
      * <p>
      * This member is never null, but can be empty.
-     * @hide
      */
+    @Hide
     @NonNull
     private final ArraySet<Integer> mAllowedUids = new ArraySet<>();
 
     /**
      * Set the list of UIDs that can always access this network.
      * @param uids
-     * @hide
      */
+    @Hide
     public void setAllowedUids(@NonNull final Set<Integer> uids) {
         // could happen with nc.set(nc), cheaper than always making a defensive copy
         if (uids == mAllowedUids) return;
@@ -2193,8 +2176,6 @@ public final class NetworkCapabilities implements Parcelable {
      * The UIDs are only visible to network factories and the system server, since the system
      * server makes sure to redact them before sending a NetworkCapabilities to a process
      * that doesn't hold the permission.
-     *
-     * @hide
      */
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @RequiresPermission(android.Manifest.permission.NETWORK_FACTORY)
@@ -2202,7 +2183,7 @@ public final class NetworkCapabilities implements Parcelable {
         return new ArraySet<>(mAllowedUids);
     }
 
-    /** @hide */
+    @Hide
     // For internal clients that know what they are doing and need to avoid the performance hit
     // of the defensive copy.
     public @NonNull ArraySet<Integer> getAllowedUidsNoCopy() {
@@ -2211,8 +2192,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Test whether this UID has special permission to access this network, as per mAllowedUids.
-     * @hide
      */
+    @Hide
     // TODO : should this be "doesUidHaveAccess" and check the USE_RESTRICTED_NETWORKS permission ?
     public boolean isUidWithAccess(int uid) {
         return mAllowedUids.contains(uid);
@@ -2220,8 +2201,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * @return whether any UID is in the list of access UIDs
-     * @hide
      */
+    @Hide
     public boolean hasAllowedUids() {
         return !mAllowedUids.isEmpty();
     }
@@ -2234,14 +2215,14 @@ public final class NetworkCapabilities implements Parcelable {
      * The SSID of the network, or null if not applicable or unknown.
      * <p>
      * This is filled in by wifi code.
-     * @hide
      */
+    @Hide
     private String mSSID;
 
     /**
      * Sets the SSID of this network.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setSSID(@Nullable String ssid) {
         mSSID = ssid;
         return this;
@@ -2249,7 +2230,6 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Gets the SSID of this network, or null if none or unknown.
-     * @hide
      */
     @SystemApi
     public @Nullable String getSsid() {
@@ -2258,16 +2238,16 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Tests if the SSID of this network is the same as the SSID of the passed network.
-     * @hide
      */
+    @Hide
     public boolean equalsSSID(@NonNull NetworkCapabilities nc) {
         return Objects.equals(mSSID, nc.mSSID);
     }
 
     /**
      * Check if the SSID requirements of this object are matched by the passed object.
-     * @hide
      */
+    @Hide
     public boolean satisfiedBySSID(@NonNull NetworkCapabilities nc) {
         return mSSID == null || mSSID.equals(nc.mSSID);
     }
@@ -2278,9 +2258,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param nc the {@code NetworkCapabilities} that may or may not satisfy our requirements.
      * @param onlyImmutable if {@code true}, do not consider mutable requirements such as link
      *         bandwidth, signal strength, or validation / captive portal status.
-     *
-     * @hide
      */
+    @Hide
     private boolean satisfiedByNetworkCapabilities(NetworkCapabilities nc, boolean onlyImmutable) {
         return (nc != null
                 && satisfiedByNetCapabilities(nc, onlyImmutable)
@@ -2301,8 +2280,6 @@ public final class NetworkCapabilities implements Parcelable {
      * Check if our requirements are satisfied by the given {@code NetworkCapabilities}.
      *
      * @param nc the {@code NetworkCapabilities} that may or may not satisfy our requirements.
-     *
-     * @hide
      */
     @SystemApi
     public boolean satisfiedByNetworkCapabilities(@Nullable NetworkCapabilities nc) {
@@ -2313,9 +2290,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Check if our immutable requirements are satisfied by the given {@code NetworkCapabilities}.
      *
      * @param nc the {@code NetworkCapabilities} that may or may not satisfy our requirements.
-     *
-     * @hide
      */
+    @Hide
     public boolean satisfiedByImmutableNetworkCapabilities(@Nullable NetworkCapabilities nc) {
         return satisfiedByNetworkCapabilities(nc, true);
     }
@@ -2324,9 +2300,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Checks that our immutable capabilities are the same as those of the given
      * {@code NetworkCapabilities} and return a String describing any difference.
      * The returned String is empty if there is no difference.
-     *
-     * @hide
      */
+    @Hide
     public String describeImmutableDifferences(@Nullable NetworkCapabilities that) {
         if (that == null) {
             return "other NetworkCapabilities was null";
@@ -2367,8 +2342,8 @@ public final class NetworkCapabilities implements Parcelable {
      * @param old the old capabilities to diff from
      * @return a string fit for logging differences, or null if no differences.
      *         this never returns the empty string. See BitUtils#describeDifferences.
-     * @hide
      */
+    @Hide
     @Nullable
     public String describeCapsDifferencesFrom(@Nullable final NetworkCapabilities old) {
         final long oldCaps = null == old ? 0 : old.mNetworkCapabilities;
@@ -2379,9 +2354,8 @@ public final class NetworkCapabilities implements Parcelable {
     /**
      * Checks that our requestable capabilities are the same as those of the given
      * {@code NetworkCapabilities}.
-     *
-     * @hide
      */
+    @Hide
     public boolean equalRequestableCapabilities(@Nullable NetworkCapabilities nc) {
         if (nc == null) return false;
         return (equalsNetCapabilitiesRequestable(nc)
@@ -2431,7 +2405,7 @@ public final class NetworkCapabilities implements Parcelable {
                 + Objects.hashCode(mSSID) * 43
                 + Objects.hashCode(mTransportInfo) * 47
                 + Boolean.hashCode(mPrivateDnsBroken) * 53
-                + Objects.hashCode(mRequestorUid) * 59
+                + mRequestorUid * 59
                 + Objects.hashCode(mRequestorPackageName) * 61
                 + Arrays.hashCode(mAdministratorUids) * 67
                 + Objects.hashCode(mSubIds) * 71
@@ -2644,9 +2618,7 @@ public final class NetworkCapabilities implements Parcelable {
         return sb.toString();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static @NonNull String capabilityNamesOf(@Nullable @NetCapability int[] capabilities) {
         StringJoiner joiner = new StringJoiner("|");
         if (capabilities != null) {
@@ -2657,9 +2629,7 @@ public final class NetworkCapabilities implements Parcelable {
         return joiner.toString();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static @NonNull String capabilityNameOf(@NetCapability int capability) {
         switch (capability) {
             case NET_CAPABILITY_MMS:                  return "MMS";
@@ -2702,6 +2672,7 @@ public final class NetworkCapabilities implements Parcelable {
             case NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED:    return "NOT_BANDWIDTH_CONSTRAINED";
             case NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS:
                 return "PRIORITIZE_UNIFIED_COMMUNICATIONS";
+            case NET_CAPABILITY_SATELLITE_MESSAGING: return "SATELLITE_MESSAGING";
             default:                                  return Integer.toString(capability);
         }
     }
@@ -2711,9 +2682,7 @@ public final class NetworkCapabilities implements Parcelable {
         return Integer.toString(capability);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public static @NonNull String transportNamesOf(@Nullable @Transport int[] types) {
         StringJoiner joiner = new StringJoiner("|");
@@ -2725,9 +2694,7 @@ public final class NetworkCapabilities implements Parcelable {
         return joiner.toString();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static @NonNull String transportNameOf(@Transport int transport) {
         if (!isValidTransport(transport)) {
             return "UNKNOWN";
@@ -2763,8 +2730,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Check if this {@code NetworkCapability} instance is metered.
      *
      * @return {@code true} if {@code NET_CAPABILITY_NOT_METERED} is not set on this instance.
-     * @hide
      */
+    @Hide
     public boolean isMetered() {
         return !hasCapability(NET_CAPABILITY_NOT_METERED);
     }
@@ -2773,7 +2740,6 @@ public final class NetworkCapabilities implements Parcelable {
      * Check if private dns is broken.
      *
      * @return {@code true} if private DNS is broken on this network.
-     * @hide
      */
     @SystemApi
     public boolean isPrivateDnsBroken() {
@@ -2784,8 +2750,8 @@ public final class NetworkCapabilities implements Parcelable {
      * Set mPrivateDnsBroken to true when private dns is broken.
      *
      * @param broken the status of private DNS to be set.
-     * @hide
      */
+    @Hide
     public void setPrivateDnsBroken(boolean broken) {
         mPrivateDnsBroken = broken;
     }
@@ -2805,8 +2771,8 @@ public final class NetworkCapabilities implements Parcelable {
      * party that should not learn about this.
      *
      * @param uid UID of the app.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setRequestorUid(int uid) {
         mRequestorUid = uid;
         return this;
@@ -2821,8 +2787,8 @@ public final class NetworkCapabilities implements Parcelable {
      * caller does not have permission to learn about this.
      *
      * @return the uid of the app making the request.
-     * @hide
      */
+    @Hide
     public int getRequestorUid() {
         return mRequestorUid;
     }
@@ -2837,8 +2803,8 @@ public final class NetworkCapabilities implements Parcelable {
      * NetworkCapabilities is about to be sent to a party that should not learn about this.
      *
      * @param packageName package name of the app.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setRequestorPackageName(@NonNull String packageName) {
         mRequestorPackageName = packageName;
         return this;
@@ -2853,8 +2819,8 @@ public final class NetworkCapabilities implements Parcelable {
      * permission to learn about this.
      *
      * @return the package name of the app making the request.
-     * @hide
      */
+    @Hide
     @Nullable
     public String getRequestorPackageName() {
         return mRequestorPackageName;
@@ -2867,8 +2833,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * @param uid UID of the app.
      * @param packageName package name of the app.
-     * @hide
      */
+    @Hide
     public @NonNull NetworkCapabilities setRequestorUidAndPackageName(
             int uid, @NonNull String packageName) {
         return setRequestorUid(uid).setRequestorPackageName(packageName);
@@ -2912,9 +2878,8 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Sets the subscription ID set that associated to this network or request.
-     *
-     * @hide
      */
+    @Hide
     @NonNull
     public NetworkCapabilities setSubscriptionIds(@NonNull Set<Integer> subIds) {
         mSubIds = new ArraySet(Objects.requireNonNull(subIds));
@@ -2960,8 +2925,8 @@ public final class NetworkCapabilities implements Parcelable {
      * The reservation ID used by non-reservable Networks and "regular" NetworkOffers.
      *
      * Note that {@code NetworkRequest#FIRST_REQUEST_ID} is 1;
-     * @hide
      */
+    @Hide
     public static final int RES_ID_UNSET = 0;
 
     /**
@@ -2969,8 +2934,8 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * NetworkOffers with {@code RES_ID_MATCH_ALL_RESERVATIONS} *only* receive onNetworkNeeded()
      * callbacks for {@code NetworkRequest.Type.RESERVATION}.
-     * @hide
      */
+    @Hide
     public static final int RES_ID_MATCH_ALL_RESERVATIONS = -1;
 
     /**
@@ -2980,16 +2945,16 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Returns the reservation ID
-     * @hide
      */
+    @Hide
     public int getReservationId() {
         return mReservationId;
     }
 
     /**
      * Set the reservation ID
-     * @hide
      */
+    @Hide
     public void setReservationId(int resId) {
         mReservationId = resId;
     }
@@ -3015,23 +2980,22 @@ public final class NetworkCapabilities implements Parcelable {
 
     /**
      * Flag to control whether a NetworkRequest can match non-thread local networks.
-     * @hide
      */
+    @Hide
     private boolean mMatchNonThreadLocalNetworks;
 
     /**
      * Returns the match non-thread local networks flag.
-     *
-     * @hide
      */
+    @Hide
     public boolean getMatchNonThreadLocalNetworks() {
         return mMatchNonThreadLocalNetworks;
     }
 
     /**
      * Set the match non-thread local networks flag.
-     * @hide
      */
+    @Hide
     public void setMatchNonThreadLocalNetworks(boolean enabled) {
         mMatchNonThreadLocalNetworks = enabled;
     }
@@ -3057,8 +3021,8 @@ public final class NetworkCapabilities implements Parcelable {
      * receiving app) to be performed on this object.
      *
      * @return bitmask of redactions applicable on this instance.
-     * @hide
      */
+    @Hide
     public @RedactionType long getApplicableRedactions() {
         long redactions = REDACT_NONE;
         if (mTransportInfo != null) {
@@ -3088,8 +3052,6 @@ public final class NetworkCapabilities implements Parcelable {
      *
      * Apps don't use this builder directly. Instead, they use {@link NetworkRequest} via
      * its builder object.
-     *
-     * @hide
      */
     @SystemApi
     public static final class Builder {
@@ -3194,8 +3156,8 @@ public final class NetworkCapabilities implements Parcelable {
          *
          * @param capability the capability
          * @return this builder
-         * @hide
          */
+        @Hide
         @NonNull
         // TODO : @FlaggedApi(Flags.FLAG_FORBIDDEN_CAPABILITY) and public
         public Builder addForbiddenCapability(@NetCapability final int capability) {
@@ -3209,8 +3171,8 @@ public final class NetworkCapabilities implements Parcelable {
          * @see #addForbiddenCapability(int)
          * @param capability the capability
          * @return this builder
-         * @hide
          */
+        @Hide
         @NonNull
         // TODO : @FlaggedApi(Flags.FLAG_FORBIDDEN_CAPABILITY) and public
         public Builder removeForbiddenCapability(@NetCapability final int capability) {
@@ -3459,7 +3421,6 @@ public final class NetworkCapabilities implements Parcelable {
          *
          * @param subIds a set that represent the subscription IDs. Empty if clean up.
          * @return this builder.
-         * @hide
          */
         @NonNull
         @SystemApi
@@ -3474,7 +3435,6 @@ public final class NetworkCapabilities implements Parcelable {
          * @param uids the list of UIDs this network applies to, or {@code null} if this network
          *             applies to all UIDs.
          * @return this builder
-         * @hide
          */
         @NonNull
         @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
@@ -3510,7 +3470,6 @@ public final class NetworkCapabilities implements Parcelable {
          *
          * @param uids the list of UIDs that can always access this network
          * @return this builder
-         * @hide
          */
         @NonNull
         @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
@@ -3578,9 +3537,8 @@ public final class NetworkCapabilities implements Parcelable {
      * it would fail to redact information that needs to be redacted. Another way to do this would
      * be for ConnectivityService to just call the method and catch NoSuchMethodError, but this
      * code runs fairly often and constructing exceptions is expensive.
-     *
-     * @hide
      */
+    @Hide
     public static final class RedactionHelper {
         // LruCache is thread-safe so that no locks are used to project it this class
         private static final LruCache<Class<? extends NetworkSpecifier>, Optional<Method>>

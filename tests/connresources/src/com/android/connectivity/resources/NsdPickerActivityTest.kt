@@ -16,6 +16,7 @@
 
 package com.android.connectivity.resources
 
+import android.app.Activity
 import android.app.LocaleManager
 import android.content.ComponentName
 import android.content.Context
@@ -32,6 +33,7 @@ import android.os.LocaleList
 import android.text.Layout
 import android.view.View
 import android.widget.TextView
+import androidx.lifecycle.AtomicReference
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -56,8 +58,9 @@ import com.android.connectivity.resources.aidl.NsdServiceReceiver
 import com.android.testutils.AutoCloseTestResourcesRule
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo
 import com.android.testutils.DevSdkIgnoreRunner
-import com.android.testutils.com.android.testutils.CloseableGlobalSetting
+import com.android.testutils.CloseableGlobalSetting
 import com.android.testutils.tryTest
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.hamcrest.Description
 import org.hamcrest.Matcher
@@ -69,8 +72,11 @@ import org.junit.ClassRule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
+import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.argThat
+import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 
@@ -203,8 +209,12 @@ class NsdPickerActivityTest {
         mServiceReceiver.onServiceFound(serviceInfo1)
         mServiceReceiver.onServiceFound(serviceInfo2)
 
+        onServiceInList(SERVICE_NAME_1).check(matches(isDisplayed()))
+        onServiceInList(SERVICE_NAME_2).check(matches(isDisplayed()))
         onServiceInList(SERVICE_NAME_2).perform(click())
-        verify(mMockConnector).notifyServiceSelected(argThat { it.serviceName == SERVICE_NAME_2 })
+        verify(mMockConnector, timeout(TEST_TIMEOUT_MS)).notifyServiceSelected(
+            argThat { it.serviceName == SERVICE_NAME_2 }
+        )
     }
 
     @Test
@@ -220,7 +230,9 @@ class NsdPickerActivityTest {
         onServiceInList(SERVICE_NAME_1).check(matches(isDisplayed()))
         onServiceInList(SERVICE_NAME_2).check(matches(isDisplayed()))
         onServiceInList(SERVICE_NAME_2).perform(click())
-        verify(mMockConnector).notifyServiceSelected(argThat { it.serviceName == SERVICE_NAME_2 })
+        verify(mMockConnector, timeout(TEST_TIMEOUT_MS)).notifyServiceSelected(
+            argThat { it.serviceName == SERVICE_NAME_2 }
+        )
     }
 
     @Test
@@ -318,7 +330,9 @@ class NsdPickerActivityTest {
         otherServiceReceiver.onServiceFound(serviceInfo)
         onServiceInList(otherServiceName).check(matches(isDisplayed()))
         onServiceInList(otherServiceName).perform(click())
-        verify(otherConnector).notifyServiceSelected(argThat { it.serviceName == otherServiceName })
+        verify(otherConnector, timeout(TEST_TIMEOUT_MS)).notifyServiceSelected(
+            argThat { it.serviceName == otherServiceName }
+        )
     }
 
     @Test
@@ -371,6 +385,77 @@ class NsdPickerActivityTest {
         // A new activity should have been started for the new intent
         onDialogView(withText(mContext.getString(R.string.choose_device_summary, otherAppName)))
             .check(matches(isDisplayed()))
+
+        // Close the second dialog to finish the restarted activity
+        onDialogView(withText(R.string.choose_device_cancel)).perform(click())
+    }
+
+    private fun runActivityStoppedAfterCancelAndThenResumedTest(resumeAction: (Activity) -> Unit) {
+        val secondAppName = "Test App 2"
+        val secondConnector = mock(NsdPickerConnector::class.java)
+        val secondIntent = makeStartIntent(secondConnector, secondAppName)
+        val thirdAppName = "Test App 3"
+        val thirdConnector = mock(NsdPickerConnector::class.java)
+        val thirdIntent = makeStartIntent(thirdConnector, thirdAppName)
+
+        val activityRef = AtomicReference<Activity?>(null)
+        mScenario.onActivity { activity ->
+            activity.onNewIntent(secondIntent)
+            activity.onNewIntent(thirdIntent)
+            activityRef.compareAndSet(null, activity)
+        }
+        val activity = assertNotNull(activityRef.get())
+
+        // Set up the second dialog so that cancellation and activity stop are posted in immediate
+        // succession when it starts (during the setServiceReceiver call). This should cause the
+        // activity to save state with no active picker dialog, but with intents in the queue.
+        doAnswer { inv ->
+            val receiver = inv.getArgument<NsdServiceReceiver>(0)
+            val cancelThread = Thread {
+                receiver.onCancelled()
+                // mScenario.moveToState waits for idle, so call onStop directly
+                activity.runOnUiThread {
+                    InstrumentationRegistry.getInstrumentation().callActivityOnStop(activity)
+                }
+            }.apply { start() }
+            // Do not return from setServiceReceiver (called on the main thread during dialog
+            // creation) until the cancellation and stop messages have been posted, so no other
+            // event is processed or posted in the meantime
+            cancelThread.join()
+        }.`when`(secondConnector).setServiceReceiver(any())
+
+        // Cancel the first dialog: the second is started and triggers the setServiceReceiver flow
+        mServiceReceiver.onCancelled()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+        // Recreate the stopped activity: the third dialog should be shown
+        activity.runOnUiThread {
+            resumeAction(activity)
+        }
+
+        onDialogView(
+            withText(mContext.getString(R.string.choose_device_summary, thirdAppName))
+        )
+            .check(matches(isDisplayed()))
+    }
+
+    @Test
+    fun testShowNextPicker_activityStoppedAndRestartedImmediatelyAfterCancel_nextPickerShown() {
+        runActivityStoppedAfterCancelAndThenResumedTest { activityToResume ->
+            InstrumentationRegistry.getInstrumentation().apply {
+                // The activity restart lifecycle calls onRestart, onStart, onResume
+                callActivityOnRestart(activityToResume)
+                callActivityOnStart(activityToResume)
+                callActivityOnResume(activityToResume)
+            }
+        }
+    }
+
+    @Test
+    fun testShowNextPicker_activityStoppedAndRecreatedImmediatelyAfterCancel_nextPickerShown() {
+        runActivityStoppedAfterCancelAndThenResumedTest { activityToResume ->
+            activityToResume.recreate()
+        }
     }
 
     @Test

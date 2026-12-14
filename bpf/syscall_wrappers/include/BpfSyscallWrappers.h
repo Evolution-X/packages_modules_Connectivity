@@ -17,12 +17,15 @@
 #pragma once
 
 #include <android-base/unique_fd.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <linux/bpf.h>
+#include <linux/pfkeyv2.h>
 #include <linux/unistd.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/system_properties.h>
 
 
@@ -55,6 +58,25 @@ const BuildType build_type = getBuildType();
 const bool isEng = (build_type == BuildType::ENG);
 const bool isUser = (build_type == BuildType::USER);
 const bool isUserdebug = (build_type == BuildType::USERDEBUG);
+
+inline int synchronizeKernelRCU() {
+    // This is a temporary hack for network stats map swap on devices running
+    // 4.9 kernels. The kernel code of socket release on pf_key socket will
+    // explicitly call synchronize_rcu() which is exactly what we need.
+    //
+    // Linux 4.14/4.19/5.4/5.10/5.15/6.1/6.6/6.12/6.18 (& 7.2-rc7) have this behaviour.
+    // see net/key/af_key.c: pfkey_release() -> synchronize_rcu()
+    // https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/key/af_key.c?h=v7.2-rc7#n185
+    const int pfSocket = socket(AF_KEY, SOCK_RAW | SOCK_CLOEXEC, PF_KEY_V2);
+
+    if (pfSocket < 0) return -errno;
+
+    // When closing socket, synchronize_rcu() gets called in sock_release().
+    // Linux close() always closes, and returns any pending error -> this cannot really fail.
+    if (close(pfSocket)) return -errno;
+
+    return 0;
+}
 
 inline uint64_t ptr_to_u64(const void * const x) {
     return (uint64_t)(uintptr_t)x;
@@ -105,12 +127,18 @@ inline int createOuterMap(bpf_map_type map_type, uint32_t key_size, uint32_t val
 
 inline int writeToMapEntry(const borrowed_fd& map_fd, const void* key, const void* value,
                            uint64_t flags) {
-    return bpf(BPF_MAP_UPDATE_ELEM, {
-                                            .map_fd = static_cast<__u32>(map_fd.get()),
-                                            .key = ptr_to_u64(key),
-                                            .value = ptr_to_u64(value),
-                                            .flags = flags,
-                                    });
+    for (int oom = 0; ; ) {
+        int rv = bpf(BPF_MAP_UPDATE_ELEM, {
+                                                  .map_fd = static_cast<__u32>(map_fd.get()),
+                                                  .key = ptr_to_u64(key),
+                                                  .value = ptr_to_u64(value),
+                                                  .flags = flags,
+                                          });
+        if (!rv) return 0;  // success
+        if (errno != ENOMEM) return rv;  // failure, but not due to OOM
+        if (++oom >= 5) return rv;  // at most 5 tries (initial + 4 retries) in the case of ENOMEM
+        (void)synchronizeKernelRCU();
+    }
 }
 
 inline int findMapEntry(const borrowed_fd& map_fd, const void* key, void* value) {
@@ -179,6 +207,36 @@ inline int batchLookup(const borrowed_fd& map_fd, const void* in, void* out,
 inline int batchLookupAndDelete(const borrowed_fd& map_fd, const void* in, void* out,
                                 void* keys, void* values, uint32_t* count) {
     return batchLookupAndMaybeDelete(map_fd, in, out, keys, values, count, true);
+}
+
+// requires 5.10+, see above
+inline int batchUpdate(const borrowed_fd& map_fd, const void* keys, const void* values,
+                       uint32_t* count) {
+    bpf_attr arg = {
+            .batch = {
+                    .keys = ptr_to_u64(keys),
+                    .values = ptr_to_u64(values),
+                    .count = *count,
+                    .map_fd = static_cast<__u32>(map_fd.get()),
+            }
+    };
+    int rv = bpf(BPF_MAP_UPDATE_BATCH, &arg);
+    *count = arg.batch.count;
+    return rv;
+}
+
+// requires 5.10+, see above
+inline int batchDelete(const borrowed_fd& map_fd, const void* keys, uint32_t* count) {
+    bpf_attr arg = {
+            .batch = {
+                    .keys = ptr_to_u64(keys),
+                    .count = *count,
+                    .map_fd = static_cast<__u32>(map_fd.get()),
+            }
+    };
+    int rv = bpf(BPF_MAP_DELETE_BATCH, &arg);
+    *count = arg.batch.count;
+    return rv;
 }
 
 inline int getNextMapKey(const borrowed_fd& map_fd, const void* key, void* next_key) {

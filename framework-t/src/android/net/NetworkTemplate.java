@@ -52,7 +52,7 @@ import static com.android.net.module.util.NetworkCapabilitiesUtils.TYPE_TEST;
 
 import static java.util.Objects.requireNonNull;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -69,7 +69,6 @@ import android.util.Log;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.utils.build.SdkLevel;
-import com.android.net.flags.Flags;
 import com.android.net.module.util.BitUtils;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.NetworkIdentityUtils;
@@ -89,14 +88,12 @@ import java.util.TreeSet;
 /**
  * Predicate used to match {@link NetworkIdentity}, usually when collecting
  * statistics. (It should probably have been named {@code NetworkPredicate}.)
- *
- * @hide
  */
 @SystemApi(client = MODULE_LIBRARIES)
 public final class NetworkTemplate implements Parcelable {
     private static final String TAG = NetworkTemplate.class.getSimpleName();
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "MATCH_" }, value = {
             MATCH_MOBILE,
@@ -128,33 +125,34 @@ public final class NetworkTemplate implements Parcelable {
      * may offer non-cellular networks like WiFi, which will be matched by this rule.
      */
     public static final int MATCH_CARRIER = 10;
+
     /**
      * Match rule to match networks with {@link ConnectivityManager#TYPE_TEST} as the legacy
      * network type.
-     *
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public static final int MATCH_TEST = 11;
+
     /**
      * Match rule to match networks with other filters inside the template.
      *
      * Note that exactly one transport type is needed to build the template with this match rule.
-     * @hide
      */
+    @Hide
     public static final int MATCH_ALL = 12;
 
     // TODO: Remove this and replace all callers with WIFI_NETWORK_KEY_ALL.
-    /** @hide */
+
+    @Hide
     public static final String WIFI_NETWORKID_ALL = null;
 
     /**
      * Wi-Fi Network Key is never supposed to be null (if it is, it is a bug that
      * should be fixed), so it's not possible to want to match null vs
      * non-null. Therefore it's fine to use null as a sentinel for Wifi Network Key.
-     *
-     * @hide
      */
+    @Hide
     public static final String WIFI_NETWORK_KEY_ALL = WIFI_NETWORKID_ALL;
 
     /**
@@ -163,11 +161,11 @@ public final class NetworkTemplate implements Parcelable {
      */
     public static final int NETWORK_TYPE_ALL = -1;
 
-    /** @hide */
+    @Hide
     @VisibleForTesting
     public static final long TRANSPORT_TYPES_ALL = 0L;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "OEM_MANAGED_" }, value = {
             OEM_MANAGED_ALL,
@@ -238,8 +236,8 @@ public final class NetworkTemplate implements Parcelable {
      * the given IMSI.
      *
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "Use {@code Builder} instead.")
@@ -253,8 +251,8 @@ public final class NetworkTemplate implements Parcelable {
      * regardless of IMSI.
      *
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public static NetworkTemplate buildTemplateMobileWildcard() {
@@ -266,8 +264,8 @@ public final class NetworkTemplate implements Parcelable {
      * regardless of key of the wifi network.
      *
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "Use {@code Builder} instead.")
@@ -277,8 +275,8 @@ public final class NetworkTemplate implements Parcelable {
 
     /**
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "Use {@code Builder} instead.")
@@ -291,8 +289,8 @@ public final class NetworkTemplate implements Parcelable {
      * networks together.
      *
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "Use {@code Builder} instead.")
@@ -303,9 +301,8 @@ public final class NetworkTemplate implements Parcelable {
     /**
      * Template to combine all {@link ConnectivityManager#TYPE_BLUETOOTH} style
      * networks together.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/270089918): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateBluetooth() {
@@ -318,9 +315,8 @@ public final class NetworkTemplate implements Parcelable {
     /**
      * Template to combine all {@link ConnectivityManager#TYPE_PROXY} style
      * networks together.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/270089918): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateProxy() {
@@ -332,9 +328,8 @@ public final class NetworkTemplate implements Parcelable {
 
     /**
      * Template to match all metered carrier networks with the given IMSI.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/273963543): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateCarrierMetered(@NonNull String subscriberId) {
@@ -351,9 +346,8 @@ public final class NetworkTemplate implements Parcelable {
      * Template to match cellular networks with the given IMSI, {@code ratType} and
      * {@code metered}. Use {@link #NETWORK_TYPE_ALL} to include all network types when
      * filtering. See {@code TelephonyManager.NETWORK_TYPE_*}.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/273963543): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateMobileWithRatType(@Nullable String subscriberId,
@@ -374,8 +368,8 @@ public final class NetworkTemplate implements Parcelable {
      *
      * @param wifiNetworkKey key of the wifi network. see {@link WifiInfo#getNetworkKey()}
      *                  to know details about the key.
-     * @hide
      */
+    @Hide
     // TODO(b/273963543): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateWifi(@NonNull String wifiNetworkKey) {
@@ -399,9 +393,8 @@ public final class NetworkTemplate implements Parcelable {
      * @param wifiNetworkKey key of the wifi network. see {@link WifiInfo#getNetworkKey()}
      *                  to know details about the key.
      * @param subscriberId the IMSI associated to this wifi network.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/273963543): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate buildTemplateWifi(@Nullable String wifiNetworkKey,
@@ -474,8 +467,8 @@ public final class NetworkTemplate implements Parcelable {
 
     /**
      * @deprecated Use {@link Builder} to build a template.
-     * @hide
      */
+    @Hide
     @Deprecated
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "Use {@code Builder} instead.")
@@ -515,7 +508,7 @@ public final class NetworkTemplate implements Parcelable {
         return METERED_ALL;
     }
 
-    /** @hide */
+    @Hide
     // TODO(b/270089918): Remove this method after no callers.
     public NetworkTemplate(int matchRule, String subscriberId, String[] matchSubscriberIds,
             String wifiNetworkKey) {
@@ -533,7 +526,7 @@ public final class NetworkTemplate implements Parcelable {
         // targeting O- crash on those devices.
     }
 
-    /** @hide */
+    @Hide
     // TODO(b/269974916): Remove this method after Android U is released.
     //  This is only used by CTS of Android T.
     public NetworkTemplate(int matchRule, String subscriberId, String[] matchSubscriberIds,
@@ -549,7 +542,7 @@ public final class NetworkTemplate implements Parcelable {
         throwAtLeastU();
     }
 
-    /** @hide */
+    @Hide
     public NetworkTemplate(int matchRule, String[] matchSubscriberIds,
             String[] matchWifiNetworkKeys, int metered, int roaming, int defaultNetwork,
             int ratType, int oemManaged, long transportTypesBits) {
@@ -658,7 +651,8 @@ public final class NetworkTemplate implements Parcelable {
 
     // TODO(b/270089918): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
-    /** @hide */
+
+    @Hide
     public boolean isMatchRuleMobile() {
         // TODO : this is part of hidden-o txt, does that mean it should be annotated with
         // @UnsupportedAppUsage(maxTargetSdk = O) ? If yes, can't throwAtLeastU() lest apps
@@ -691,8 +685,8 @@ public final class NetworkTemplate implements Parcelable {
      * Get subscriber Id of the template.
      *
      * @deprecated User should use {@link #getSubscriberIds} instead.
-     * @hide
      */
+    @Hide
     @Deprecated
     @Nullable
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
@@ -718,7 +712,7 @@ public final class NetworkTemplate implements Parcelable {
         return new ArraySet<>(Arrays.asList(mMatchWifiNetworkKeys));
     }
 
-    /** @hide */
+    @Hide
     // TODO: Remove this and replace all callers with {@link #getWifiNetworkKeys()}.
     @Nullable
     public String getNetworkId() {
@@ -756,7 +750,7 @@ public final class NetworkTemplate implements Parcelable {
         return mRatType;
     }
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = { "TRANSPORT_" }, value = {
             TRANSPORT_CELLULAR,
@@ -782,7 +776,6 @@ public final class NetworkTemplate implements Parcelable {
      * @return The transport type filter.
      * @throws IllegalStateException if the transport type was not set during template construction.
      */
-    @FlaggedApi(Flags.FLAG_NETSTATS_TRANSPORT_TYPE)
     public @Transport int getTransportType() {
         if (mTransportTypesBits == TRANSPORT_TYPES_ALL) {
             throw new IllegalStateException("Transport was not set");
@@ -792,9 +785,8 @@ public final class NetworkTemplate implements Parcelable {
 
     /**
      * Get the transport types filter of the template.
-     *
-     * @hide
      */
+    @Hide
     @NonNull
     public int[] getTransportTypes() {
         return BitUtils.unpackBits(mTransportTypesBits);
@@ -811,8 +803,6 @@ public final class NetworkTemplate implements Parcelable {
 
     /**
      * Test if given {@link NetworkIdentity} matches this template.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     public boolean matches(@NonNull NetworkIdentity ident) {
@@ -890,9 +880,8 @@ public final class NetworkTemplate implements Parcelable {
      * Check if this template matches {@code subscriberId}. Returns true if this
      * template was created with a {@code mMatchSubscriberIds} array that contains
      * {@code subscriberId} or if {@code mMatchSubscriberIds} is empty.
-     *
-     * @hide
      */
+    @Hide
     public boolean matchesSubscriberId(@Nullable String subscriberId) {
         return mMatchSubscriberIds.length == 0
                 || CollectionUtils.contains(mMatchSubscriberIds, subscriberId);
@@ -1040,9 +1029,8 @@ public final class NetworkTemplate implements Parcelable {
      * <p>
      * For example, given an incoming template matching B, and the currently
      * active merge set [A,B], we'd return a new template that matches both A and B.
-     *
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.TIRAMISU,
             publicAlternatives = "There is no alternative for {@code NetworkTemplate.normalize}."
                     + "Callers should have their own logic to merge template for"
@@ -1062,9 +1050,8 @@ public final class NetworkTemplate implements Parcelable {
      * <p>
      * For example, given an incoming template matching B, and the currently
      * active merge set [A,B], we'd return a new template that matches both A and B.
-     *
-     * @hide
      */
+    @Hide
     // TODO(b/273963543): Remove this method. This can only be done after there are no more callers,
     //  including in OEM code which can access this by linking against the framework.
     public static NetworkTemplate normalize(NetworkTemplate template, List<String[]> mergedList) {
@@ -1083,9 +1070,8 @@ public final class NetworkTemplate implements Parcelable {
      * <p>
      * For example, given an incoming template matching B, and the currently
      * active merge set [A,B], we'd return a new template that matches both A and B.
-     *
-     * @hide
      */
+    @Hide
     private static NetworkTemplate normalizeImpl(NetworkTemplate template,
             List<String[]> mergedList) {
         // Now there are several types of network which uses SubscriberId to store network
@@ -1174,7 +1160,6 @@ public final class NetworkTemplate implements Parcelable {
          * Note that {@link #setTransportType} MUST be called to specify
          * the transport type filter.
          */
-        @FlaggedApi(Flags.FLAG_NETSTATS_TRANSPORT_TYPE)
         public Builder() {
             this(MATCH_ALL);
         }
@@ -1282,7 +1267,6 @@ public final class NetworkTemplate implements Parcelable {
          * @throws IllegalArgumentException if the builder was not constructed with the default
          *                                  constructor {@link Builder#Builder()}.
          */
-        @FlaggedApi(Flags.FLAG_NETSTATS_TRANSPORT_TYPE)
         @NonNull
         public Builder setTransportType(@Transport int transportType) {
             if (mMatchRule != MATCH_ALL) {
@@ -1303,8 +1287,8 @@ public final class NetworkTemplate implements Parcelable {
          * @param transportTypes The array of {@code NetworkCapabilities#TRANSPORT_*} constants.
          *                       An empty array acts as a wildcard for all transports.
          * @return This {@code Builder} for chaining.
-         * @hide
          */
+        @Hide
         @NonNull
         private Builder setTransportTypes(int[] transportTypes) {
             mTransportTypesBits = BitUtils.packBits(transportTypes);

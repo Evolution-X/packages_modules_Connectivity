@@ -16,17 +16,21 @@
 
 package com.android.server.connectivity;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.ProfileProxyConfig;
 import android.net.ProxyInfo;
+import android.os.IBinder;
+import android.os.UserHandle;
+import android.util.IndentingPrintWriter;
 
 /**
  * Interface for tracking global and per-network proxies.
- *
- * @hide
  */
+@Hide
 public interface IProxyTracker {
     /** Read the global proxy settings and cache them in memory. */
     void loadGlobalProxy();
@@ -86,4 +90,39 @@ public interface IProxyTracker {
             @NonNull Network network,
             @Nullable ProxyInfo newProxyInfo,
             @Nullable ProxyInfo oldProxyInfo);
+
+    /**
+     * Get the binder for MultiPacService.
+     *
+     * This method is used in ConnectivityService to propagate MultiPacService binder to
+     * ContextualPacProxySelector.
+     */
+    @Nullable
+    IBinder getMultiPacServiceBinder();
+
+    /**
+     * Sets the profile proxy configuration for a given profile.
+     *
+     * @param profile The target profile user handle.
+     * @param proxyConfig The profile proxy configuration, or null to clear.
+     */
+    void setProfileProxyConfig(@NonNull UserHandle profile,
+            @Nullable ProfileProxyConfig proxyConfig);
+
+    /**
+     * Dumps the internal state of the proxy tracker for diagnostics.
+     *
+     * @param pw The IndentingPrintWriter to print the state to.
+     */
+    void dump(@NonNull IndentingPrintWriter pw);
+
+    /**
+     * Gets the effective proxy configuration for a specific UID that overrides the underlying
+     * network's HTTP proxy (such as a device-wide global proxy or enterprise profile policies).
+     *
+     * @param uid The target application UID.
+     * @return The overriding ProxyInfo, or null if no policy override is configured for the UID.
+     */
+    @Nullable
+    ProxyInfo getProxyForUid(int uid);
 }

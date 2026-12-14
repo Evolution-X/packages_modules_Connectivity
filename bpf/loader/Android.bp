@@ -18,6 +18,21 @@ package {
     default_team: "trendy_team_fwk_core_networking",
 }
 
+// Sources in this directory contributing to the BPF source hash.
+// MUST be kept in sync with all source files in this directory.
+filegroup {
+    name: "bpf_loader_sources",
+    srcs: [
+        "Android.bp",
+        "NetBpfLoad.cpp",
+        "netbpfload.31rc",
+        "netbpfload.33rc",
+        "netbpfload.35rc",
+        "netbpfload.rc",
+    ],
+    visibility: ["//packages/modules/Connectivity:__subpackages__"],
+}
+
 install_symlink {
     name: "source_apex_version",
 
@@ -39,7 +54,12 @@ install_symlink {
     required: ["bpfloader"],
     product_variables: {
         debuggable: {
-            required: ["source_apex_version"],
+            required: [
+                "apf_tool",
+                "brcm_apf_tool",
+                "qcom_apf_tool",
+                "source_apex_version",
+            ],
         },
     },
 }
@@ -59,6 +79,9 @@ cc_binary {
     header_libs: [
         "bpf_headers",
         "bpf_prog_mainline_headers",
+    ],
+    generated_headers: [
+        "bpf_prog_verification",
     ],
     shared_libs: [
         "libbase",

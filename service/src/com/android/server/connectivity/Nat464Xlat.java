@@ -22,6 +22,7 @@ import static android.net.NetworkCapabilities.TRANSPORT_TEST;
 import static com.android.net.module.util.CollectionUtils.contains;
 import static com.android.net.module.util.HandlerUtils.ensureRunningOnHandlerThread;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.net.ConnectivityManager;
@@ -36,10 +37,10 @@ import android.net.NetworkInfo;
 import android.net.RouteInfo;
 import android.os.RemoteException;
 import android.os.ServiceSpecificException;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.NetworkStackConstants;
 import com.android.server.ConnectivityService;
@@ -54,9 +55,8 @@ import java.util.Objects;
  * Class to manage a 464xlat CLAT daemon. Nat464Xlat is not thread safe and should be manipulated
  * from a consistent and unique thread context. It is the responsibility of ConnectivityService to
  * call into this class from its own Handler thread.
- *
- * @hide
  */
+@Hide
 public class Nat464Xlat {
     private static final String TAG = Nat464Xlat.class.getSimpleName();
 

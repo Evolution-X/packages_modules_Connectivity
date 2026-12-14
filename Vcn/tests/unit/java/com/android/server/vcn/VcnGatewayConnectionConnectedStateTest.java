@@ -25,6 +25,8 @@ import static android.net.NetworkCapabilities.TRANSPORT_CELLULAR;
 import static android.net.NetworkCapabilities.TRANSPORT_WIFI;
 import static android.net.ipsec.ike.exceptions.IkeProtocolException.ERROR_TYPE_AUTHENTICATION_FAILED;
 import static android.net.ipsec.ike.exceptions.IkeProtocolException.ERROR_TYPE_TEMPORARY_FAILURE;
+import static android.net.vcn.Flags.FLAG_SAFE_MODE_REQUIRES_UNDERLYING_NETWORK;
+import static android.net.vcn.Flags.FLAG_VALIDATION_RECOVERIES;
 import static android.net.vcn.VcnGatewayConnectionConfigTest.MIN_UDP_PORT_4500_NAT_TIMEOUT;
 import static android.net.vcn.VcnManager.VCN_ERROR_CODE_CONFIG_ERROR;
 import static android.net.vcn.VcnManager.VCN_ERROR_CODE_INTERNAL_ERROR;
@@ -37,7 +39,9 @@ import static com.android.server.vcn.VcnGatewayConnection.VcnNetworkAgent;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -63,6 +67,7 @@ import android.net.Network;
 import android.net.NetworkAgent;
 import android.net.NetworkCapabilities;
 import android.net.ipsec.ike.ChildSaProposal;
+import android.net.ipsec.ike.IkeSessionCallback;
 import android.net.ipsec.ike.IkeSessionConnectionInfo;
 import android.net.ipsec.ike.TunnelModeChildSessionParams;
 import android.net.ipsec.ike.exceptions.IkeException;
@@ -75,6 +80,9 @@ import android.net.vcn.VcnTransportInfo;
 import android.net.vcn.util.MtuUtils;
 import android.os.PersistableBundle;
 
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
+
 import androidx.test.filters.SmallTest;
 import androidx.test.runner.AndroidJUnit4;
 
@@ -86,6 +94,7 @@ import com.android.server.vcn.metrics.VcnMetrics;
 import com.android.server.vcn.routeselection.UnderlyingNetworkRecord;
 
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -96,11 +105,15 @@ import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+@EnableFlags(FLAG_SAFE_MODE_REQUIRES_UNDERLYING_NETWORK)
 @RunWith(AndroidJUnit4.class)
 @SmallTest
 public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnectionTestBase {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     private static final int PARALLEL_SA_COUNT = 4;
     private static final int NETWORK_AGENT_ID = 1234;
 
@@ -249,6 +262,8 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                         eq(VcnMetrics.TRANSPORT_MASK_CELLULAR),
                         eq(VcnMetrics.VCN_RECOVERY_REASON_DATA_STALL),
                         eq(elapsedTime));
+        // Verify revalidation is triggered after migration.
+        verify(mConnMgr).reportNetworkConnectivity(eq(mVcnNetwork), eq(false));
     }
 
     @Test
@@ -258,6 +273,7 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                 mock(Network.class),
                 false /* expectMobilityUpdate */);
         verify(mVcnMetrics, never()).logUnderlyingNetworkSwitched(anyInt(), anyInt(), anyInt());
+        verify(mConnMgr, never()).reportNetworkConnectivity(any(), anyBoolean());
     }
 
     @Test
@@ -265,6 +281,7 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
         verifyDataStallTriggersMigration(
                 null /* networkRecord */, mock(Network.class), false /* expectMobilityUpdate */);
         verify(mVcnMetrics, never()).logUnderlyingNetworkSwitched(anyInt(), anyInt(), anyInt());
+        verify(mConnMgr, never()).reportNetworkConnectivity(any(), anyBoolean());
     }
 
     private void verifyVcnTransformsApplied(
@@ -329,19 +346,22 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
         verifyVcnTransformsApplied(gatewayConnection, true /* expectForwardTransform */);
     }
 
-    @Test
-    public void testMigration() throws Exception {
+    private void verifyMigration(
+            UnderlyingNetworkRecord startingNetwork,
+            UnderlyingNetworkRecord targetNetwork) throws Exception {
+        mGatewayConnection.setUnderlyingNetwork(startingNetwork);
+
         triggerChildOpened();
         mTestLooper.dispatchAll();
         assertEquals(mIkeConnectionInfo, mGatewayConnection.getIkeConnectionInfo());
 
         mGatewayConnection
                 .getUnderlyingNetworkControllerCallback()
-                .onSelectedUnderlyingNetworkChanged(TEST_UNDERLYING_NETWORK_RECORD_2);
+                .onSelectedUnderlyingNetworkChanged(targetNetwork);
 
         final IkeSessionConnectionInfo newIkeConnectionInfo =
                 new IkeSessionConnectionInfo(
-                        TEST_ADDR_V4, TEST_ADDR_V4_2, TEST_UNDERLYING_NETWORK_RECORD_2.network);
+                        TEST_ADDR_V4, TEST_ADDR_V4_2, targetNetwork.network);
         getIkeSessionCallback().onIkeSessionConnectionInfoChanged(newIkeConnectionInfo);
         getChildSessionCallback()
                 .onIpSecTransformsMigrated(makeDummyIpSecTransform(), makeDummyIpSecTransform());
@@ -352,7 +372,7 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
         verify(mIpSecSvc, times(2))
                 .setNetworkForTunnelInterface(
                         eq(TEST_IPSEC_TUNNEL_RESOURCE_ID),
-                        eq(TEST_UNDERLYING_NETWORK_RECORD_2.network),
+                        eq(targetNetwork.network),
                         any());
 
         for (int direction : new int[] {DIRECTION_IN, DIRECTION_OUT}) {
@@ -373,16 +393,26 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                 MtuUtils.getMtu(
                         saProposals,
                         mConfig.getMaxMtu(),
-                        TEST_UNDERLYING_NETWORK_RECORD_2.linkProperties.getMtu(),
+                        targetNetwork.linkProperties.getMtu(),
                         true /* isIpv4 */);
         verify(mNetworkAgent).sendLinkProperties(
                 argThat(lp -> expectedMtu == lp.getMtu()
                         && TEST_TCP_BUFFER_SIZES_2.equals(lp.getTcpBufferSizes())));
         verify(mNetworkAgent)
-                .setUnderlyingNetworks(eq(singletonList(TEST_UNDERLYING_NETWORK_RECORD_2.network)));
+                .setUnderlyingNetworks(eq(singletonList(targetNetwork.network)));
 
         // Verify revalidation is triggered on VCN network
         verify(mConnMgr).reportNetworkConnectivity(eq(mNetworkAgent.getNetwork()), eq(false));
+    }
+
+    @Test
+    public void testMigration() throws Exception {
+        verifyMigration(TEST_UNDERLYING_NETWORK_RECORD_1, TEST_UNDERLYING_NETWORK_RECORD_2);
+    }
+
+    @Test
+    public void testMigrationAfterNetworkLoss() throws Exception {
+        verifyMigration(null /* startingNetwork */, TEST_UNDERLYING_NETWORK_RECORD_2);
     }
 
     @Test
@@ -499,8 +529,12 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
     }
 
     private void triggerValidation(int status) {
-        final ArgumentCaptor<Consumer<Integer>> validationCallbackCaptor =
-                ArgumentCaptor.forClass(Consumer.class);
+        triggerValidation(mNetworkAgent, status);
+    }
+
+    private void triggerValidation(VcnNetworkAgent agent, int status) {
+        final ArgumentCaptor<BiConsumer<VcnNetworkAgent, Integer>> validationCallbackCaptor =
+                ArgumentCaptor.forClass(BiConsumer.class);
         verify(mDeps)
                 .newNetworkAgent(
                         any(),
@@ -513,7 +547,7 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                         any(),
                         validationCallbackCaptor.capture());
 
-        validationCallbackCaptor.getValue().accept(status);
+        validationCallbackCaptor.getValue().accept(agent, status);
     }
 
     @Test
@@ -546,6 +580,10 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                         any());
         verify(mNetworkAgent).register();
         verify(mNetworkAgent).markConnected();
+        verify(mVcnMetrics)
+                .logVcnNetworkConnected(
+                        anyInt(),
+                        eq(VcnMetrics.TRANSPORT_MASK_CELLULAR));
 
         verify(mIpSecSvc)
                 .addAddressToTunnelInterface(
@@ -717,28 +755,8 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
 
     @Test
     public void testValidationTriggered_logsMetrics() throws Exception {
-        // Relay calls to a real VcnNetworkAgent.
-        doAnswer(
-                        invocation -> {
-                            final VcnNetworkAgent agent =
-                                    new VcnNetworkAgent(
-                                            invocation.getArgument(0),
-                                            invocation.getArgument(1),
-                                            invocation.getArgument(2),
-                                            invocation.getArgument(3),
-                                            invocation.getArgument(4),
-                                            invocation.getArgument(5),
-                                            invocation.getArgument(6),
-                                            invocation.getArgument(7),
-                                            invocation.getArgument(8));
-                            mNetworkAgent = spy(agent);
-
-                            doReturn(mVcnNetwork).when(mNetworkAgent).getNetwork();
-                            doReturn(NETWORK_AGENT_ID).when(mNetworkAgent).getIdentityHashCode();
-                            return mNetworkAgent;
-                        })
-                .when(mDeps)
-                .newNetworkAgent(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        // Use a real VcnNetworkAgent (spy) to ensure mValidationStatus is updated
+        useSpyVcnNetworkAgent();
 
         triggerChildOpened();
         mTestLooper.dispatchAll();
@@ -758,6 +776,24 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                         anyInt(),
                         eq(VcnMetrics.VALIDATION_STATUS_VALID),
                         eq(VcnMetrics.VALIDATION_STATUS_NOT_VALID));
+    }
+
+    @Test
+    public void testValidationTriggeredkWithStaleNetworkAgentIgnored() throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+        clearInvocations(mNetworkAgent, mSafeModeTimeoutAlarm);
+
+        final VcnNetworkAgent staleAgent = mock(VcnNetworkAgent.class);
+
+        // Trigger validation on the stale agent
+        triggerValidation(staleAgent, NetworkAgent.VALIDATION_STATUS_VALID);
+        mTestLooper.dispatchAll();
+
+        // Verify that the validation was ignored
+        verify(mSafeModeTimeoutAlarm, never()).cancel();
+        verify(staleAgent, never()).logAndUpdateValidationStatus(any(), anyInt());
+        verify(mNetworkAgent, never()).logAndUpdateValidationStatus(any(), anyInt());
     }
 
     @Test
@@ -807,6 +843,57 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
         verify(mVcnMetrics).logEnterSafeMode();
     }
 
+    @Test
+    @EnableFlags(FLAG_VALIDATION_RECOVERIES)
+    public void testTriggerValidationRecovery_mobikeEnabled() throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        triggerValidation(NetworkAgent.VALIDATION_STATUS_NOT_VALID);
+        mTestLooper.dispatchAll();
+
+        verify(mIkeSession).setNetwork(TEST_UNDERLYING_NETWORK_RECORD_1.network);
+    }
+
+    @Test
+    @EnableFlags(FLAG_VALIDATION_RECOVERIES)
+    public void testTriggerValidationRecovery_nullIkeSession_safelyIgnored() throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        mGatewayConnection.setIkeSession(null);
+
+        triggerValidation(NetworkAgent.VALIDATION_STATUS_NOT_VALID);
+        mTestLooper.dispatchAll();
+    }
+
+    private void verifyValidationStatusNotifiesUnderlyingNetworkController(
+            int validationStatus, boolean expectedValidated) throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        triggerValidation(validationStatus);
+        mTestLooper.dispatchAll();
+
+        verify(mUnderlyingNetworkController)
+                .onVcnValidationStatus(TEST_UNDERLYING_NETWORK_RECORD_1.network, expectedValidated);
+    }
+
+    @Test
+    @EnableFlags(FLAG_VALIDATION_RECOVERIES)
+    public void testTriggerValidationRecovery_notifiesUnderlyingNetworkController()
+            throws Exception {
+        verifyValidationStatusNotifiesUnderlyingNetworkController(
+                NetworkAgent.VALIDATION_STATUS_NOT_VALID, false /* expectedValidated */);
+    }
+
+    @Test
+    @EnableFlags(FLAG_VALIDATION_RECOVERIES)
+    public void testValidationPassed_notifiesUnderlyingNetworkController() throws Exception {
+        verifyValidationStatusNotifiesUnderlyingNetworkController(
+                NetworkAgent.VALIDATION_STATUS_VALID, true /* expectedValidated */);
+    }
+
     private void verifySetSafeModeAlarm(
             boolean safeModeEnabledByCaller,
             boolean expectingSafeModeEnabled)
@@ -829,7 +916,7 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
                         mGatewayStatusCallback,
                         true /* isMobileDataEnabled */,
                         deps);
-
+        connection.setUnderlyingNetwork(TEST_UNDERLYING_NETWORK_RECORD_1);
         connection.setSafeModeAlarm();
 
         final int expectedCallCnt = expectingSafeModeEnabled ? 1 : 0;
@@ -1029,5 +1116,156 @@ public class VcnGatewayConnectionConnectedStateTest extends VcnGatewayConnection
 
         assertEquals(mGatewayConnection.mDisconnectingState, mGatewayConnection.getCurrentState());
         assertFalse(mGatewayConnection.isQuitting());
+    }
+
+    @Test
+    public void testMigrationCompletedWithNullNetworkAgent() throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        // Trigger the timeout alarm to force safemode
+        final ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mDeps)
+                .newWakeupMessage(
+                        eq(mVcnContext),
+                        any(),
+                        eq(VcnGatewayConnection.SAFEMODE_TIMEOUT_ALARM),
+                        runnableCaptor.capture());
+        runnableCaptor.getValue().run();
+        mTestLooper.dispatchAll();
+
+        final IkeSessionCallback ikeCallback = getIkeSessionCallback();
+        final VcnChildSessionCallback childCallback = getChildSessionCallback();
+        clearInvocations(mDeps);
+
+        mGatewayConnection
+                .getUnderlyingNetworkControllerCallback()
+                .onSelectedUnderlyingNetworkChanged(TEST_UNDERLYING_NETWORK_RECORD_2);
+
+        final IkeSessionConnectionInfo newIkeConnectionInfo =
+                new IkeSessionConnectionInfo(
+                        TEST_ADDR_V4, TEST_ADDR_V4_2, TEST_UNDERLYING_NETWORK_RECORD_2.network);
+        ikeCallback.onIkeSessionConnectionInfoChanged(newIkeConnectionInfo);
+        childCallback
+                .onIpSecTransformsMigrated(makeDummyIpSecTransform(), makeDummyIpSecTransform());
+        mTestLooper.dispatchAll();
+
+        verify(mDeps)
+                .newNetworkAgent(
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
+    }
+
+    @Test
+    public void testUnderlyingNetworkLossAndRecovery() throws Exception {
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        // Verify that safe mode alarm was set during setup when exiting DisconnectedState, and
+        // disconnect alarm is not set
+        verifySafeModeTimeoutAlarmAndGetCallback(false /* expectCanceled */);
+        verify(mDeps, never())
+                .newWakeupMessage(
+                        eq(mVcnContext),
+                        any(),
+                        eq(VcnGatewayConnection.DISCONNECT_REQUEST_ALARM),
+                        any());
+
+        // Simulate underlying network loss (mUnderlying becomes null)
+        mGatewayConnection
+                .getUnderlyingNetworkControllerCallback()
+                .onSelectedUnderlyingNetworkChanged(null);
+        mTestLooper.dispatchAll();
+
+        // Verify disconnect request alarm is set, safe mode alarm is cancelled
+        verifyDisconnectRequestAlarmAndGetCallback(false /* expectCanceled */);
+        verify(mSafeModeTimeoutAlarm).cancel();
+
+        // Clear mock invocations from setup and loss phases to verify new alarm independently
+        clearInvocations(mDeps, mSafeModeTimeoutAlarm);
+
+        // Reconnect to a new network
+        mGatewayConnection
+                .getUnderlyingNetworkControllerCallback()
+                .onSelectedUnderlyingNetworkChanged(TEST_UNDERLYING_NETWORK_RECORD_2);
+        mTestLooper.dispatchAll();
+
+        // Verify a new safe mode alarm is scheduled
+        verifySafeModeTimeoutAlarmAndGetCallback(false /* expectCanceled */);
+    }
+
+    @Test
+    public void testUnderlyingNetworkLossRecovered_vcnValid_skipsSafeModeAlarm() throws Exception {
+        // Use a real VcnNetworkAgent (spy) to ensure mValidationStatus is updated
+        useSpyVcnNetworkAgent();
+
+        triggerChildOpened();
+        mTestLooper.dispatchAll();
+
+        // Trigger validation success -> VCN becomes valid, safe mode alarm is cancelled
+        triggerValidation(NetworkAgent.VALIDATION_STATUS_VALID);
+        mTestLooper.dispatchAll();
+        verify(mSafeModeTimeoutAlarm).cancel();
+        verifySafeModeStateAndCallbackFired(1 /* invocationCount */, false /* isInSafeMode */);
+
+        // Clear mock invocations to verify new alarm independently
+        clearInvocations(mDeps, mSafeModeTimeoutAlarm);
+
+        // Simulate underlying network loss (mUnderlying becomes null)
+        mGatewayConnection
+                .getUnderlyingNetworkControllerCallback()
+                .onSelectedUnderlyingNetworkChanged(null);
+        mTestLooper.dispatchAll();
+
+        // Verify disconnect request alarm is set
+        verifyDisconnectRequestAlarmAndGetCallback(false /* expectCanceled */);
+
+        // Reconnect to a new network before disconnect alarm fires
+        mGatewayConnection
+                .getUnderlyingNetworkControllerCallback()
+                .onSelectedUnderlyingNetworkChanged(TEST_UNDERLYING_NETWORK_RECORD_2);
+        mTestLooper.dispatchAll();
+
+        // Verify disconnect request alarm is cancelled
+        verify(mDisconnectRequestAlarm).cancel();
+
+        // Verify safe mode alarm is NOT scheduled because VCN was already valid
+        verify(mDeps, never())
+                .newWakeupMessage(
+                        eq(mVcnContext),
+                        any(),
+                        eq(VcnGatewayConnection.SAFEMODE_TIMEOUT_ALARM),
+                        any());
+    }
+
+    private void useSpyVcnNetworkAgent() {
+        doAnswer(
+                        invocation -> {
+                            final VcnNetworkAgent agent =
+                                    new VcnNetworkAgent(
+                                            invocation.getArgument(0),
+                                            invocation.getArgument(1),
+                                            invocation.getArgument(2),
+                                            invocation.getArgument(3),
+                                            invocation.getArgument(4),
+                                            invocation.getArgument(5),
+                                            invocation.getArgument(6),
+                                            invocation.getArgument(7),
+                                            invocation.getArgument(8));
+                            mNetworkAgent = spy(agent);
+
+                            doReturn(mVcnNetwork).when(mNetworkAgent).getNetwork();
+                            doReturn(NETWORK_AGENT_ID).when(mNetworkAgent).getIdentityHashCode();
+                            return mNetworkAgent;
+                        })
+                .when(mDeps)
+                .newNetworkAgent(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

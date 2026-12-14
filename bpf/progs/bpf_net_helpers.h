@@ -111,11 +111,13 @@ _Static_assert(sizeof(struct tcphdr_with_flags16) == sizeof(struct tcphdr), "str
 #define ETH_IP6_TCP_OFFSET(field) (ETH_HLEN + IP6_TCP_OFFSET(field))
 #define ETH_IP6_UDP_OFFSET(field) (ETH_HLEN + IP6_UDP_OFFSET(field))
 
-static uint64_t (*bpf_get_netns_cookie)(void* ctx) = (void*)BPF_FUNC_get_netns_cookie;
+static uint64_t (*bpf_get_netns_cookie)(const void* ctx) = (void*)BPF_FUNC_get_netns_cookie;
 
 // this returns 0 iff skb->sk is NULL
 static uint64_t (*bpf_get_socket_cookie)(struct __sk_buff* skb) = (void*)BPF_FUNC_get_socket_cookie;
 static uint64_t (*bpf_get_sk_cookie)(struct bpf_sock* sk) = (void*)BPF_FUNC_get_socket_cookie;
+static uint64_t (*bpf_get_sock_ops_cookie)(struct bpf_sock_ops* skops) =
+    (void*)BPF_FUNC_get_socket_cookie;
 
 static uint32_t (*bpf_get_socket_uid)(struct __sk_buff* skb) = (void*)BPF_FUNC_get_socket_uid;
 
@@ -203,6 +205,10 @@ function void try_make_writable(struct __sk_buff* skb, unsigned len) {
 // See: https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html
 #define COMPILER_FORCE_CALCULATION(v) asm ("" : "+r" (v))
 
+struct fullsock_bool { bool fullsock; };
+#define NOFULLSOCK ((struct fullsock_bool){ .fullsock = false })
+#define FULLSOCK ((struct fullsock_bool){ .fullsock = true })
+
 struct egress_bool { bool egress; };
 #define INGRESS ((struct egress_bool){ .egress = false })
 #define EGRESS ((struct egress_bool){ .egress = true })
@@ -214,6 +220,10 @@ struct stream_bool { bool down; };
 struct rawip_bool { bool rawip; };
 #define ETHER ((struct rawip_bool){ .rawip = false })
 #define RAWIP ((struct rawip_bool){ .rawip = true })
+
+struct automatic_bool { bool automatic; };
+#define MANUAL ((struct automatic_bool){ .automatic = false })
+#define AUTO ((struct automatic_bool){ .automatic = true })
 
 struct updatetime_bool { bool updatetime; };
 #define NO_UPDATETIME ((struct updatetime_bool){ .updatetime = false })
@@ -230,10 +240,11 @@ static const int XTBPF_MATCH = 1;
 static const int BPF_DISALLOW = 0;
 static const int BPF_ALLOW = 1;
 
-// implicitly depends on 'kver' variable
-#define bpf_disallow(v) ({ \
+#define bpf_disallow(v, kver) ({ \
     _Static_assert((v) > 0, "bpf_disallow: error code " #v " must be positive"); \
     _Static_assert((v) < 1000, "bpf_disallow: error code " #v " too large"); \
-    if (KVER_IS_AT_LEAST(kver, 6, 1)) bpf_set_retval(-(v)); \
+    if (KVER_IS_AT_LEAST((kver), 6, 1)) bpf_set_retval(-(v)); \
     BPF_DISALLOW; \
 })
+
+#define bpf_disallow_on_61(v) bpf_disallow((v), KVER_6_1)

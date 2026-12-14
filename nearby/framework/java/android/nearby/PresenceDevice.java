@@ -16,6 +16,7 @@
 
 package android.nearby;
 
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -32,14 +33,13 @@ import java.util.Objects;
 
 /**
  * Represents a Presence device from nearby scans.
- *
- * @hide
  */
 @SystemApi
 public final class PresenceDevice extends NearbyDevice implements Parcelable {
 
     /** The type of presence device. */
-    /** @hide **/
+
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({
             DeviceType.UNKNOWN,
@@ -138,8 +138,6 @@ public final class PresenceDevice extends NearbyDevice implements Parcelable {
     /**
      * This can only be hidden because this is the System API,
      * which cannot be changed in T timeline.
-     *
-     * @hide
      */
     @Override
     public boolean equals(Object other) {
@@ -162,8 +160,6 @@ public final class PresenceDevice extends NearbyDevice implements Parcelable {
     /**
      * This can only be hidden because this is the System API,
      * which cannot be changed in T timeline.
-     *
-     * @hide
      *
      * @return The unique hash value of the {@link PresenceDevice}
      */

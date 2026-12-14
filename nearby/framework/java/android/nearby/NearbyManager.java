@@ -19,9 +19,11 @@ package android.nearby;
 import android.Manifest;
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.RequiresNoPermission;
 import android.annotation.RequiresPermission;
 import android.annotation.SuppressLint;
 import android.annotation.SystemApi;
@@ -54,8 +56,6 @@ import java.util.stream.Collectors;
  *
  * <p> To get a {@link NearbyManager} instance, call the
  * <code>Context.getSystemService(NearbyManager.class)</code>.
- *
- * @hide
  */
 @SystemApi
 @SystemService(Context.NEARBY_SERVICE)
@@ -63,9 +63,8 @@ public class NearbyManager {
 
     /**
      * Represents the scanning state.
-     *
-     * @hide
      */
+    @Hide
     @IntDef({
             ScanStatus.UNKNOWN,
             ScanStatus.SUCCESS,
@@ -106,9 +105,8 @@ public class NearbyManager {
 
     /**
      * Powered off finding modes.
-     *
-     * @hide
      */
+    @Hide
     @IntDef(
             prefix = {"POWERED_OFF_FINDING_MODE"},
             value = {
@@ -135,6 +133,10 @@ public class NearbyManager {
     @GuardedBy("sBroadcastListeners")
     private static final WeakHashMap<BroadcastCallback, WeakReference<BroadcastListenerTransport>>
             sBroadcastListeners = new WeakHashMap<>();
+    @GuardedBy("sPoweredOffFindingCallbacks")
+    private static final WeakHashMap<
+            PoweredOffFindingCallback, WeakReference<PoweredOffFindingCallbackTransport>>
+            sPoweredOffFindingCallbacks = new WeakHashMap<>();
 
     private final Context mContext;
     private final INearbyManager mService;
@@ -501,8 +503,8 @@ public class NearbyManager {
         List<PoweredOffFindingEphemeralId> ephemeralIdList = eids.stream().map(
                 eid -> {
                     Preconditions.checkArgument(eid.length == POWERED_OFF_FINDING_EID_LENGTH);
-                    PoweredOffFindingEphemeralId ephemeralId = new PoweredOffFindingEphemeralId();
-                    ephemeralId.bytes = eid;
+                    PoweredOffFindingEphemeralId ephemeralId =
+                            new PoweredOffFindingEphemeralId(eid);
                     return ephemeralId;
                 }).collect(Collectors.toUnmodifiableList());
         try {
@@ -554,6 +556,126 @@ public class NearbyManager {
                     poweredOffFindingMode == POWERED_OFF_FINDING_MODE_ENABLED);
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
+        }
+    }
+
+    /**
+     * Transport class that adapts the IPC {@link IPoweredOffFindingCallback} to the
+     * app-provided {@link PoweredOffFindingCallback}, running the callback methods
+     * on the supplied {@link Executor}.
+     */
+    private static class PoweredOffFindingCallbackTransport
+            extends IPoweredOffFindingCallback.Stub {
+        private final Executor mExecutor;
+        private final PoweredOffFindingCallback mCallback;
+
+        PoweredOffFindingCallbackTransport(
+                Executor executor, PoweredOffFindingCallback callback) {
+            mExecutor = executor;
+            mCallback = callback;
+        }
+
+        @RequiresNoPermission
+        @Override
+        public void generateEphemeralIds(EphemeralIdGenerateParams params,
+                IGenerateEphemeralIdsCallback resultCallback) {
+            mExecutor.execute(() -> {
+                try {
+                    EphemeralIdList ephemeralIdList = mCallback.onGenerateEphemeralIds(params);
+                    resultCallback.onSuccess(ephemeralIdList);
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to generate Ephemeral IDs", e);
+                    try {
+                        resultCallback.onError(e.toString());
+                    } catch (RemoteException re) {
+                        Log.e(TAG, "Failed to send error back to service", re);
+                    }
+                }
+            });
+        }
+
+        @RequiresNoPermission
+        @Override
+        public void onPoweredOffFindingStarted() {
+            mExecutor.execute(() -> {
+                try {
+                    mCallback.onPoweredOffFindingStarted();
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to call onPoweredOffFindingStarted", e);
+                }
+            });
+        }
+
+        @RequiresNoPermission
+        @Override
+        public void onPoweredOffFindingStopped() {
+            mExecutor.execute(() -> {
+                try {
+                    mCallback.onPoweredOffFindingStopped();
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to call onPoweredOffFindingStopped", e);
+                }
+            });
+        }
+    }
+
+    /**
+     * Enable powered off finding and register callbacks.
+     *
+     * <p>Only one {@link PoweredOffFindingCallback} can be registered at a time. A registered
+     * callback must be unregistered by calling {@link #clearPoweredOffFindingEnabled()}
+     * before registering a different callback.
+     *
+     * @throws IllegalStateException if a different callback is already registered or called
+     * when Bluetooth or location services are disabled
+     */
+    @FlaggedApi(Flags.FLAG_POWERED_OFF_FINDING_CALLBACKS)
+    @RequiresPermission(android.Manifest.permission.BLUETOOTH_PRIVILEGED)
+    public void setPoweredOffFindingEnabled(
+            @NonNull @CallbackExecutor Executor executor,
+            @NonNull PoweredOffFindingCallback callback) {
+        Objects.requireNonNull(executor, "executor must not be null");
+        Objects.requireNonNull(callback, "callback must not be null");
+        if (!isPoweredOffFindingSupported()) {
+            throw new UnsupportedOperationException(
+                    "Powered off finding is not supported on this device");
+        }
+        Preconditions.checkState(areLocationAndBluetoothEnabled(),
+                "Location services and Bluetooth must be on");
+        synchronized (sPoweredOffFindingCallbacks) {
+            if (!sPoweredOffFindingCallbacks.isEmpty()
+                     && !sPoweredOffFindingCallbacks.containsKey(callback)) {
+                throw new IllegalStateException("A different callback is already registered. "
+                        + "You must disable powered off finding before registering a new one.");
+            }
+            PoweredOffFindingCallbackTransport transport =
+                    new PoweredOffFindingCallbackTransport(executor, callback);
+            try {
+                mService.setPoweredOffFindingEnabled(transport);
+                sPoweredOffFindingCallbacks.put(callback, new WeakReference<>(transport));
+            } catch (RemoteException e) {
+                throw e.rethrowFromSystemServer();
+            }
+        }
+    }
+
+    /**
+     * Disable powered off finding and unregister callbacks.
+     */
+    @FlaggedApi(Flags.FLAG_POWERED_OFF_FINDING_CALLBACKS)
+    @RequiresPermission(android.Manifest.permission.BLUETOOTH_PRIVILEGED)
+    public void clearPoweredOffFindingEnabled() {
+        if (!isPoweredOffFindingSupported()) {
+            throw new UnsupportedOperationException(
+                    "Powered off finding is not supported on this device");
+        }
+        synchronized (sPoweredOffFindingCallbacks) {
+            try {
+                mService.clearPoweredOffFindingEnabled();
+                sPoweredOffFindingCallbacks.clear();
+            } catch (RemoteException e) {
+                throw e.rethrowFromSystemServer();
+            }
         }
     }
 

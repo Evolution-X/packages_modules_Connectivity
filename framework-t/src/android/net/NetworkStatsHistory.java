@@ -34,6 +34,7 @@ import static android.text.format.DateUtils.SECOND_IN_MILLIS;
 
 import static com.android.net.module.util.NetworkStatsUtils.multiplySafeByRational;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SystemApi;
@@ -46,6 +47,7 @@ import android.service.NetworkStatsHistoryProto;
 import android.util.IndentingPrintWriter;
 import android.util.proto.ProtoOutputStream;
 
+import com.android.internal.annotations.VisibleForTesting;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.NetworkStatsUtils;
 
@@ -71,8 +73,6 @@ import java.util.TreeMap;
  * Each bucket is defined by a {@link #bucketStart} timestamp, and lasts for
  * {@link #bucketDuration}. Internally assumes that {@link #bucketStart} is
  * sorted at all times.
- *
- * @hide
  */
 @SystemApi(client = MODULE_LIBRARIES)
 public final class NetworkStatsHistory implements Parcelable {
@@ -80,19 +80,25 @@ public final class NetworkStatsHistory implements Parcelable {
     private static final int VERSION_ADD_PACKETS = 2;
     private static final int VERSION_ADD_ACTIVE = 3;
 
-    /** @hide */
+    @Hide
     public static final int FIELD_ACTIVE_TIME = 0x01;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_RX_BYTES = 0x02;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_RX_PACKETS = 0x04;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_TX_BYTES = 0x08;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_TX_PACKETS = 0x10;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_OPERATIONS = 0x20;
-    /** @hide */
+
+    @Hide
     public static final int FIELD_ALL = 0xFFFFFFFF;
 
     private long bucketDuration;
@@ -106,7 +112,7 @@ public final class NetworkStatsHistory implements Parcelable {
     private long[] operations;
     private long totalBytes;
 
-    /** @hide */
+    @Hide
     public NetworkStatsHistory(long bucketDuration, long[] bucketStart, long[] activeTime,
             long[] rxBytes, long[] rxPackets, long[] txBytes, long[] txPackets,
             long[] operations, int bucketCount, long totalBytes) {
@@ -126,33 +132,42 @@ public final class NetworkStatsHistory implements Parcelable {
      * An instance to represent a single record in a {@link NetworkStatsHistory} object.
      */
     public static final class Entry {
-        /** @hide */
+
+        @Hide
         public static final long UNKNOWN = -1;
 
-        /** @hide */
+        @Hide
         // TODO: Migrate all callers to get duration from the history object and remove this field.
         @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
         public long bucketDuration;
-        /** @hide */
+
+        @Hide
         @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
         public long bucketStart;
-        /** @hide */
+
+        @Hide
         public long activeTime;
-        /** @hide */
+
+        @Hide
         @UnsupportedAppUsage
         public long rxBytes;
-        /** @hide */
+
+        @Hide
         @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
         public long rxPackets;
-        /** @hide */
+
+        @Hide
         @UnsupportedAppUsage
         public long txBytes;
-        /** @hide */
+
+        @Hide
         @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
         public long txPackets;
-        /** @hide */
+
+        @Hide
         public long operations;
-        /** @hide */
+
+        @Hide
         Entry() {}
 
         /**
@@ -261,9 +276,8 @@ public final class NetworkStatsHistory implements Parcelable {
         /**
          * Add the given {@link Entry} with this instance and return a new {@link Entry}
          * instance as the result.
-         *
-         * @hide
          */
+        @Hide
         @NonNull
         public Entry plus(@NonNull Entry another, long bucketDuration) {
             if (this.bucketStart != another.bucketStart) {
@@ -281,18 +295,18 @@ public final class NetworkStatsHistory implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public NetworkStatsHistory(long bucketDuration) {
         this(bucketDuration, 10, FIELD_ALL);
     }
 
-    /** @hide */
+    @Hide
     public NetworkStatsHistory(long bucketDuration, int initialSize) {
         this(bucketDuration, initialSize, FIELD_ALL);
     }
 
-    /** @hide */
+    @Hide
     public NetworkStatsHistory(long bucketDuration, int initialSize, int fields) {
         this.bucketDuration = bucketDuration;
         bucketStart = new long[initialSize];
@@ -306,13 +320,13 @@ public final class NetworkStatsHistory implements Parcelable {
         totalBytes = 0;
     }
 
-    /** @hide */
+    @Hide
     public NetworkStatsHistory(NetworkStatsHistory existing, long bucketDuration) {
         this(bucketDuration, existing.estimateResizeBuckets(bucketDuration));
         recordEntireHistory(existing);
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public NetworkStatsHistory(Parcel in) {
         bucketDuration = in.readLong();
@@ -340,7 +354,7 @@ public final class NetworkStatsHistory implements Parcelable {
         out.writeLong(totalBytes);
     }
 
-    /** @hide */
+    @Hide
     public NetworkStatsHistory(DataInput in) throws IOException {
         final int version = in.readInt();
         switch (version) {
@@ -383,7 +397,7 @@ public final class NetworkStatsHistory implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     public void writeToStream(DataOutput out) throws IOException {
         out.writeInt(VERSION_ADD_ACTIVE);
         out.writeLong(bucketDuration);
@@ -401,18 +415,18 @@ public final class NetworkStatsHistory implements Parcelable {
         return 0;
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int size() {
         return bucketCount;
     }
 
-    /** @hide */
+    @Hide
     public long getBucketDuration() {
         return bucketDuration;
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public long getStart() {
         if (bucketCount > 0) {
@@ -422,7 +436,7 @@ public final class NetworkStatsHistory implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     @UnsupportedAppUsage
     public long getEnd() {
         if (bucketCount > 0) {
@@ -434,8 +448,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * Return total bytes represented by this history.
-     * @hide
      */
+    @Hide
     public long getTotalBytes() {
         return totalBytes;
     }
@@ -443,8 +457,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Return index of bucket that contains or is immediately before the
      * requested time.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public int getIndexBefore(long time) {
         int index = Arrays.binarySearch(bucketStart, 0, bucketCount, time);
@@ -459,8 +473,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Return index of bucket that contains or is immediately after the
      * requested time.
-     * @hide
      */
+    @Hide
     public int getIndexAfter(long time) {
         int index = Arrays.binarySearch(bucketStart, 0, bucketCount, time);
         if (index < 0) {
@@ -473,8 +487,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * Return specific stats entry.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public Entry getValues(int i, Entry recycle) {
         final Entry entry = recycle != null ? recycle : new Entry();
@@ -505,7 +519,7 @@ public final class NetworkStatsHistory implements Parcelable {
         return ret;
     }
 
-    /** @hide */
+    @Hide
     public void setValues(int i, Entry entry) {
         // Unwind old values
         if (rxBytes != null) totalBytes -= rxBytes[i];
@@ -527,8 +541,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Record that data traffic occurred in the given time range. Will
      * distribute across internal buckets, creating new buckets as needed.
-     * @hide
      */
+    @Hide
     @Deprecated
     public void recordData(long start, long end, long rxBytes, long txBytes) {
         recordData(start, end, new NetworkStats.Entry(
@@ -539,8 +553,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Record that data traffic occurred in the given time range. Will
      * distribute across internal buckets, creating new buckets as needed.
-     * @hide
      */
+    @Hide
     public void recordData(long start, long end, NetworkStats.Entry entry) {
         long rxBytes = entry.rxBytes;
         long rxPackets = entry.rxPackets;
@@ -549,7 +563,7 @@ public final class NetworkStatsHistory implements Parcelable {
         long operations = entry.operations;
 
         if (entry.isNegative()) {
-            throw new IllegalArgumentException("tried recording negative data");
+            throw new NegativeDataException("tried recording negative data");
         }
         if (entry.isEmpty()) {
             return;
@@ -597,32 +611,126 @@ public final class NetworkStatsHistory implements Parcelable {
         totalBytes += entry.rxBytes + entry.txBytes;
     }
 
+    private void ensureCapacity(int minCapacity) {
+        if (minCapacity > bucketStart.length) {
+            int placeholder = Math.max(bucketStart.length, 10);
+            int newLength = Math.max(placeholder + (placeholder >> 1), minCapacity);
+            bucketStart = Arrays.copyOf(bucketStart, newLength);
+            if (activeTime != null) activeTime = Arrays.copyOf(activeTime, newLength);
+            if (rxBytes != null) rxBytes = Arrays.copyOf(rxBytes, newLength);
+            if (rxPackets != null) rxPackets = Arrays.copyOf(rxPackets, newLength);
+            if (txBytes != null) txBytes = Arrays.copyOf(txBytes, newLength);
+            if (txPackets != null) txPackets = Arrays.copyOf(txPackets, newLength);
+            if (operations != null) operations = Arrays.copyOf(operations, newLength);
+        }
+    }
+
     /**
      * Record an entire {@link NetworkStatsHistory} into this history. Usually
      * for combining together stats for external reporting.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public void recordEntireHistory(NetworkStatsHistory input) {
         recordHistory(input, Long.MIN_VALUE, Long.MAX_VALUE);
+    }
+
+    @VisibleForTesting
+    @Hide
+    public static class IndexRange {
+        @Hide
+        public final int first;
+        @Hide
+        public final int last;
+
+        @Hide
+        public IndexRange(int first, int last) {
+            this.first = first;
+            this.last = last;
+        }
+
+        @Hide
+        public int size() {
+            return Math.max(0, last - first + 1);
+        }
+    }
+
+    @VisibleForTesting
+    @Hide
+    @NonNull
+    public static IndexRange getSubHistoryIndexRange(
+            @NonNull NetworkStatsHistory input, long start, long end) {
+        int first;
+        int last;
+        if (start == Long.MIN_VALUE && end == Long.MAX_VALUE) {
+            first = 0;
+            last = input.bucketCount - 1;
+        } else {
+            // Find first bucket that starts >= start
+            final int idxStart = Arrays.binarySearch(
+                    input.bucketStart, 0, input.bucketCount, start);
+            first = idxStart >= 0 ? idxStart : ~idxStart;
+
+            // Find last bucket that ends <= end (i.e. starts <= end - duration)
+            final long targetEnd = end - input.bucketDuration;
+            final int idxEnd = Arrays.binarySearch(
+                    input.bucketStart, 0, input.bucketCount, targetEnd);
+            last = idxEnd >= 0 ? idxEnd : ~idxEnd - 1;
+        }
+        return new IndexRange(first, last);
+    }
+
+    @VisibleForTesting
+    @Hide
+    public static int calculateNeededBuckets(
+            int bucketsInRange, long inputDuration, long thisDuration) {
+        if (thisDuration <= 0 || inputDuration <= 0 || inputDuration == thisDuration) {
+            return bucketsInRange;
+        }
+        try {
+            long adjusted = Math.multiplyExact((long) bucketsInRange, inputDuration);
+            if (inputDuration > thisDuration) {
+                // Scale up: ceil division
+                adjusted = Math.addExact(adjusted, thisDuration - 1) / thisDuration;
+            } else {
+                // inputDuration < thisDuration
+                // Scale down: floor division, but ensure at least 1 if bucketsInRange > 0
+                adjusted = adjusted / thisDuration;
+                if (bucketsInRange > 0 && adjusted == 0) {
+                    adjusted = 1;
+                }
+            }
+            return Math.toIntExact(adjusted);
+        } catch (ArithmeticException e) {
+            // Fallback to unadjusted
+            return bucketsInRange;
+        }
     }
 
     /**
      * Record given {@link NetworkStatsHistory} into this history, copying only
      * buckets that atomically occur in the inclusive time range. Doesn't
      * interpolate across partial buckets.
-     * @hide
      */
+    @Hide
     public void recordHistory(NetworkStatsHistory input, long start, long end) {
+        final IndexRange range = getSubHistoryIndexRange(input, start, end);
+        if (range.size() == 0) return;
+
+        int bucketsInRange = calculateNeededBuckets(
+                range.size(), input.bucketDuration, this.bucketDuration);
+
+        // Pre-allocate to avoid multiple resizes. Note that if there is overlap between
+        // this history and the input history, we might over-allocate here. This is a tradeoff
+        // to keep the capacity calculation simple and O(1) instead of scanning for overlaps.
+        ensureCapacity(bucketCount + bucketsInRange);
+
         final NetworkStats.Entry entry = new NetworkStats.Entry(
                 IFACE_ALL, UID_ALL, SET_DEFAULT, TAG_NONE, METERED_NO, ROAMING_NO,
                 DEFAULT_NETWORK_NO, 0L, 0L, 0L, 0L, 0L);
-        for (int i = 0; i < input.bucketCount; i++) {
+        for (int i = range.first; i <= range.last; i++) {
             final long bucketStart = input.bucketStart[i];
             final long bucketEnd = bucketStart + input.bucketDuration;
-
-            // skip when bucket is outside requested range
-            if (bucketStart < start || bucketEnd > end) continue;
 
             entry.rxBytes = getLong(input.rxBytes, i, 0L);
             entry.rxPackets = getLong(input.rxPackets, i, 0L);
@@ -635,12 +743,26 @@ public final class NetworkStatsHistory implements Parcelable {
     }
 
     /**
+     * Thrown when attempting to record a {@link NetworkStats.Entry} with negative values.
+     * Used to allow callers to specifically handle invalid persisted data without masking other
+     * {@link IllegalArgumentException} occurrences.
+     */
+    @Hide
+    public static class NegativeDataException extends IllegalArgumentException {
+        public NegativeDataException(@NonNull String message) {
+            super(message);
+        }
+    }
+
+    /**
      * Ensure that buckets exist for given time range, creating as needed.
      */
     private void ensureBuckets(long start, long end) {
         // normalize incoming range to bucket boundaries
         start -= start % bucketDuration;
         end += (bucketDuration - (end % bucketDuration)) % bucketDuration;
+
+        ensureCapacity(bucketCount + (int) ((end - start) / bucketDuration));
 
         for (long now = start; now < end; now += bucketDuration) {
             // try finding existing bucket
@@ -657,16 +779,7 @@ public final class NetworkStatsHistory implements Parcelable {
      */
     private void insertBucket(int index, long start) {
         // create more buckets when needed
-        if (bucketCount >= bucketStart.length) {
-            final int newLength = Math.max(bucketStart.length, 10) * 3 / 2;
-            bucketStart = Arrays.copyOf(bucketStart, newLength);
-            if (activeTime != null) activeTime = Arrays.copyOf(activeTime, newLength);
-            if (rxBytes != null) rxBytes = Arrays.copyOf(rxBytes, newLength);
-            if (rxPackets != null) rxPackets = Arrays.copyOf(rxPackets, newLength);
-            if (txBytes != null) txBytes = Arrays.copyOf(txBytes, newLength);
-            if (txPackets != null) txPackets = Arrays.copyOf(txPackets, newLength);
-            if (operations != null) operations = Arrays.copyOf(operations, newLength);
-        }
+        ensureCapacity(bucketCount + 1);
 
         // create gap when inserting bucket in middle
         if (index < bucketCount) {
@@ -694,8 +807,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * Clear all data stored in this object.
-     * @hide
      */
+    @Hide
     public void clear() {
         bucketStart = EmptyArray.LONG;
         if (activeTime != null) activeTime = EmptyArray.LONG;
@@ -713,9 +826,8 @@ public final class NetworkStatsHistory implements Parcelable {
      *
      * This method will remove any bucket that contains any data older than the requested
      * cutoff, even if that same bucket includes some data from after the cutoff.
-     *
-     * @hide
      */
+    @Hide
     public void removeBucketsStartingBefore(final long cutoff) {
         // TODO: Consider use getIndexBefore.
         int i;
@@ -753,8 +865,8 @@ public final class NetworkStatsHistory implements Parcelable {
      * @param start - start of the range, timestamp in milliseconds since the epoch.
      * @param end - end of the range, timestamp in milliseconds since the epoch.
      * @param recycle - entry instance for performance, could be null.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public Entry getValues(long start, long end, Entry recycle) {
         return getValues(start, end, Long.MAX_VALUE, recycle);
@@ -768,8 +880,8 @@ public final class NetworkStatsHistory implements Parcelable {
      * @param end - end of the range, timestamp in milliseconds since the epoch.
      * @param now - current timestamp in milliseconds since the epoch (wall clock).
      * @param recycle - entry instance for performance, could be null.
-     * @hide
      */
+    @Hide
     @UnsupportedAppUsage
     public Entry getValues(long start, long end, long now, Entry recycle) {
         final Entry entry = recycle != null ? recycle : new Entry();
@@ -832,8 +944,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * @deprecated only for temporary testing
-     * @hide
      */
+    @Hide
     @Deprecated
     public void generateRandom(long start, long end, long bytes) {
         final Random r = new Random();
@@ -851,8 +963,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * @deprecated only for temporary testing
-     * @hide
      */
+    @Hide
     @Deprecated
     public void generateRandom(long start, long end, long rxBytes, long rxPackets, long txBytes,
             long txPackets, long operations, Random r) {
@@ -882,15 +994,15 @@ public final class NetworkStatsHistory implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     public static long randomLong(Random r, long start, long end) {
         return (long) (start + (r.nextFloat() * (end - start)));
     }
 
     /**
      * Quickly determine if this history intersects with given window.
-     * @hide
      */
+    @Hide
     public boolean intersects(long start, long end) {
         final long dataStart = getStart();
         final long dataEnd = getEnd();
@@ -901,7 +1013,7 @@ public final class NetworkStatsHistory implements Parcelable {
         return false;
     }
 
-    /** @hide */
+    @Hide
     public void dump(IndentingPrintWriter pw, boolean fullHistory) {
         pw.print("NetworkStatsHistory: bucketDuration=");
         pw.println(bucketDuration / SECOND_IN_MILLIS);
@@ -925,7 +1037,7 @@ public final class NetworkStatsHistory implements Parcelable {
         pw.decreaseIndent();
     }
 
-    /** @hide */
+    @Hide
     public void dumpCheckin(PrintWriter pw) {
         pw.print("d,");
         pw.print(bucketDuration / SECOND_IN_MILLIS);
@@ -943,7 +1055,7 @@ public final class NetworkStatsHistory implements Parcelable {
         }
     }
 
-    /** @hide */
+    @Hide
     public void dumpDebug(ProtoOutputStream proto, long tag) {
         final long start = proto.start(tag);
 
@@ -981,8 +1093,8 @@ public final class NetworkStatsHistory implements Parcelable {
 
     /**
      * Same as "equals", but not actually called equals as this would affect public API behavior.
-     * @hide
      */
+    @Hide
     @Nullable
     public boolean isSameAs(NetworkStatsHistory other) {
         return bucketCount == other.bucketCount
@@ -1023,7 +1135,7 @@ public final class NetworkStatsHistory implements Parcelable {
         if (array != null) array[i] += value;
     }
 
-    /** @hide */
+    @Hide
     public int estimateResizeBuckets(long newBucketDuration) {
         return (int) (size() * getBucketDuration() / newBucketDuration);
     }
@@ -1031,8 +1143,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Utility methods for interacting with {@link DataInputStream} and
      * {@link DataOutputStream}, mostly dealing with writing partial arrays.
-     * @hide
      */
+    @Hide
     public static class DataStreamUtils {
         @Deprecated
         public static long[] readFullLongArray(DataInput in) throws IOException {
@@ -1106,8 +1218,8 @@ public final class NetworkStatsHistory implements Parcelable {
     /**
      * Utility methods for interacting with {@link Parcel} structures, mostly
      * dealing with writing partial arrays.
-     * @hide
      */
+    @Hide
     public static class ParcelUtils {
         public static long[] readLongArray(Parcel in) {
             final int size = in.readInt();

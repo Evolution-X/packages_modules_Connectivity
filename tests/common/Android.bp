@@ -66,7 +66,6 @@ java_genrule {
     name: "ConnectivityCoverageJarJarRules",
     defaults: ["jarjar-rules-combine-defaults"],
     srcs: [
-        "tethering-jni-jarjar-rules.txt",
         ":frameworks-net-tests-jarjar-rules",
         ":TetheringTestsJarJarRules",
         ":NetworkStackJarJarRules",
@@ -104,6 +103,10 @@ android_test {
         "general-tests",
         "mts-tethering",
     ],
+    data: [
+        // The jarjar rules need to be in the build outputs for the coverage infra to pick it up.
+        ":ConnectivityCoverageJarJarRules",
+    ],
     defaults: [
         "ConnectivityTestsLatestSdkDefaults",
         "framework-connectivity-internal-test-defaults",
@@ -132,7 +135,6 @@ android_test {
         "libnetworkstackutilsjni",
         "libandroid_net_connectivity_com_android_net_module_util_jni",
         "libandroid_net_connectivity_com_android_net_module_util_jni_CommonConnectivityJni",
-        "libcom_android_networkstack_tethering_util_jni",
         // For framework tests
         "libservice-connectivity",
     ],
@@ -187,6 +189,7 @@ java_defaults {
         // stubs in framework
         "framework-connectivity-pre-jarjar",
         "framework-connectivity-t-pre-jarjar",
+        "framework-connectivity-b-pre-jarjar",
         "framework-tethering.impl",
         "framework",
 
@@ -197,7 +200,10 @@ java_defaults {
     // sends hundreds of warning lines flooding the useful warnings.
     kotlincflags: ["-Xsuppress-warning=DEPRECATION"],
     // TODO: add "-Xwarning-level=CheckResult:error" when Kotlin 2.2.0 is out
-    defaults_visibility: ["//packages/modules/Connectivity/tests:__subpackages__"],
+    defaults_visibility: [
+        "//packages/modules/Connectivity/tests:__subpackages__",
+        "//packages/modules/Connectivity/Vcn/tests:__subpackages__",
+    ],
 }
 
 // Defaults for tests that want to run in mainline-presubmit.

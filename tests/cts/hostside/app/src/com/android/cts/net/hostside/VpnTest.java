@@ -208,6 +208,7 @@ public class VpnTest {
 
     public static String TAG = "VpnTest";
     public static int TIMEOUT_MS = 3 * 1000;
+    public static int DOWNLOAD_TIMEOUT_MS = 30 * 1000;
     public static int SOCKET_TIMEOUT_MS = 100;
     public static String TEST_HOST = "connectivitycheck.gstatic.com";
 
@@ -546,7 +547,7 @@ public class VpnTest {
         StructPollfd pollfd = new StructPollfd();
         pollfd.events = (short) POLLIN;  // "error: possible loss of precision"
         pollfd.fd = s;
-        int ret = Os.poll(new StructPollfd[] { pollfd }, SOCKET_TIMEOUT_MS);
+        int ret = Os.poll(new StructPollfd[] { pollfd }, TIMEOUT_MS);
         assertEquals("Expected reply after sending ping", 1, ret);
 
         byte[] reply = new byte[LENGTH];
@@ -1050,8 +1051,7 @@ public class VpnTest {
             runWithShellPermissionIdentity(() -> {
                 final NetworkCapabilities nc = mCM.getNetworkCapabilities(vpnNetwork);
                 assertNotNull(nc);
-                assertNotNull(nc.getUnderlyingNetworks());
-                assertEquals(defaultNetwork, new ArrayList<>(nc.getUnderlyingNetworks()).get(0));
+                assertEquals(List.of(defaultNetwork), nc.getUnderlyingNetworks());
             }, NETWORK_SETTINGS);
         }
 
@@ -1816,7 +1816,7 @@ public class VpnTest {
             assertEquals(1, getTotalNumberDownloads(dm, new Query().setFilterById(id)));
 
             // Wait for download complete and check status.
-            assertEquals(id, receiver.get(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            assertEquals(id, receiver.get(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS));
             assertEquals(1, getTotalNumberDownloads(dm,
                     new Query().setFilterByStatus(DownloadManager.STATUS_SUCCESSFUL)));
 

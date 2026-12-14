@@ -26,6 +26,7 @@ import static com.android.server.VcnManagementService.LOCAL_LOG;
 import static com.android.server.vcn.routeselection.NetworkPriorityClassifier.getWifiEntryRssiThreshold;
 import static com.android.server.vcn.routeselection.NetworkPriorityClassifier.getWifiExitRssiThreshold;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.TargetApi;
@@ -73,9 +74,8 @@ import java.util.TreeSet;
  * <p>A single UnderlyingNetworkController is built to serve a SINGLE VCN Gateway Connection, and
  * MUST be torn down with the VcnGatewayConnection in order to ensure underlying networks are
  * allowed to be reaped.
- *
- * @hide
  */
+@Hide
 @TargetApi(Build.VERSION_CODES.BAKLAVA)
 public class UnderlyingNetworkController {
     @NonNull private static final String TAG = UnderlyingNetworkController.class.getSimpleName();
@@ -392,9 +392,7 @@ public class UnderlyingNetworkController {
         return nrBuilder.build();
     }
 
-    /**
-     * Builds and returns a NetworkRequest builder common to all Underlying Network requests
-     */
+    /** Builds and returns a NetworkRequest builder common to all Underlying Network requests */
     private NetworkRequest.Builder getBaseNetworkRequestBuilder() {
         return new NetworkRequest.Builder()
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
@@ -469,6 +467,15 @@ public class UnderlyingNetworkController {
         mUnderlyingNetworkRecords.get(mCurrentRecord.network).setInboundTransform(transform);
     }
 
+    /** Reports a VCN network validation status change on the specified underlying network. */
+    public void onVcnValidationStatus(@NonNull Network network, boolean isValidated) {
+        mVcnContext.ensureRunningOnLooperThread();
+        final UnderlyingNetworkEvaluator evaluator = mUnderlyingNetworkRecords.get(network);
+        if (evaluator != null) {
+            evaluator.onVcnValidationStatus(isValidated);
+        }
+    }
+
     /** Tears down this Tracker, and releases all underlying network requests. */
     public void teardown() {
         mVcnContext.ensureRunningOnLooperThread();
@@ -482,8 +489,8 @@ public class UnderlyingNetworkController {
                 .getSystemService(TelephonyManager.class)
                 .unregisterTelephonyCallback(mActiveDataSubIdListener);
 
-        // Log empty validated network count left, as a clean up state.
-        mVcnMetrics.logValidatedUnderlyingNetworkCount(0);
+        // Update empty validated network count left, as a clean up state.
+        mVcnMetrics.onUnderlyingNetworkCountStatus(0, 0, 0);
     }
 
     private TreeSet<UnderlyingNetworkEvaluator> getSortedUnderlyingNetworks() {
@@ -499,13 +506,27 @@ public class UnderlyingNetworkController {
         return sorted;
     }
 
+    private void maybeLogUnderlyingNetworkCounts(Set<UnderlyingNetworkEvaluator> networks) {
+        int wifiCount = 0;
+        int cellCount = 0;
+        for (UnderlyingNetworkEvaluator evaluator : networks) {
+            final NetworkCapabilities netCaps = evaluator.getNetworkRecord().networkCapabilities;
+            if (netCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                wifiCount++;
+            } else if (netCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                cellCount++;
+            }
+        }
+        mVcnMetrics.onUnderlyingNetworkCountStatus(networks.size(), cellCount, wifiCount);
+    }
+
     private void reevaluateNetworks() {
         if (mIsQuitting || mRouteSelectionCallback == null) {
             return; // UnderlyingNetworkController has quit.
         }
 
         TreeSet<UnderlyingNetworkEvaluator> sorted = getSortedUnderlyingNetworks();
-        mVcnMetrics.logValidatedUnderlyingNetworkCount(sorted.size());
+        maybeLogUnderlyingNetworkCounts(sorted);
 
         UnderlyingNetworkEvaluator candidateEvaluator = sorted.isEmpty() ? null : sorted.first();
         UnderlyingNetworkRecord candidate =

@@ -33,9 +33,8 @@ java_defaults {
         "mockito-target-minus-junit4",
         "net-tests-utils",
         "net-utils-connectivity-apks",
-        "net-utils-device-common-bpf",
         "net-utils-device-common-struct-base",
-        "testables",
+        "testable-framework-libs",
         "connectivity-net-module-utils-bpf",
     ],
     libs: [

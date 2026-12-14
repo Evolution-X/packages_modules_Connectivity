@@ -76,7 +76,6 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.argThat;
@@ -104,11 +103,11 @@ import android.net.NetworkStats;
 import android.net.TetherOffloadRuleParcel;
 import android.net.TetherStatsParcel;
 import android.net.ip.IpServer;
-import android.os.Build;
 import android.os.Handler;
 import android.os.test.TestLooper;
 import android.util.ArrayMap;
 import android.util.ArraySet;
+import android.util.IndentingPrintWriter;
 import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
@@ -117,15 +116,14 @@ import androidx.test.filters.SmallTest;
 import androidx.test.runner.AndroidJUnit4;
 
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.IBpfMap;
 import com.android.net.module.util.InterfaceParams;
 import com.android.net.module.util.NetworkStackConstants;
 import com.android.net.module.util.SharedLog;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.S64;
-import com.android.net.module.util.Struct.U32;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.S64;
+import com.android.net.module.util.U32;
 import com.android.net.module.util.bpf.Tether4Key;
 import com.android.net.module.util.bpf.Tether4Value;
 import com.android.net.module.util.bpf.TetherStatsValue;
@@ -144,8 +142,8 @@ import com.android.networkstack.tethering.BpfCoordinator.Ipv6UpstreamRule;
 import com.android.testutils.DevSdkIgnoreRule;
 import com.android.testutils.TestBpfMap;
 import com.android.testutils.TestableNetworkStatsProviderCbBinder;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule.FeatureFlag;
+import com.android.testutils.SetFeatureFlagsRule;
+import com.android.testutils.SetFeatureFlagsRule.FeatureFlag;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -597,6 +595,18 @@ public class BpfCoordinatorTest {
         when(mTetherConfig.isBpfOffloadEnabled()).thenReturn(true /* default value */);
         when(mIpServer.getInterfaceParams()).thenReturn(DOWNSTREAM_IFACE_PARAMS);
         when(mIpServer2.getInterfaceParams()).thenReturn(DOWNSTREAM_IFACE_PARAMS2);
+        when(mIpServer.isValidDownstreamAddress(any(), anyBoolean())).thenAnswer(invocation -> {
+            InetAddress addr = invocation.getArgument(0);
+            if (addr == null) return false;
+            return !addr.isMulticastAddress() && !addr.isLoopbackAddress()
+                    && !addr.isLinkLocalAddress();
+        });
+        when(mIpServer2.isValidDownstreamAddress(any(), anyBoolean())).thenAnswer(invocation -> {
+            InetAddress addr = invocation.getArgument(0);
+            if (addr == null) return false;
+            return !addr.isMulticastAddress() && !addr.isLoopbackAddress()
+                    && !addr.isLinkLocalAddress();
+        });
 
         mBpfKernelStatsMap.insertEntry(
                 TETHER_KERNEL_STATS_MAP_TOTAL_OBJS_LOAD_TIME_KEY, new U32(0));
@@ -1183,7 +1193,7 @@ public class BpfCoordinatorTest {
         assertEquals(MacAddress.ALL_ZEROS_ADDRESS, key.dstMac);  // rawip upstream
         assertArrayEquals(NEIGH_A.getAddress(), key.neigh6);
         // iif (4) + dstMac(6) + padding(2) + neigh6 (16) = 28.
-        assertEquals(28, key.writeToBytes().length);
+        assertEquals(28, key.toByteArray().length);
     }
 
     @Test
@@ -1198,7 +1208,7 @@ public class BpfCoordinatorTest {
         assertEquals(ETH_P_IPV6, value.ethProto);
         assertEquals(NetworkStackConstants.ETHER_MTU, value.pmtu);
         // oif (4) + ethDstMac (6) + ethSrcMac (6) + ethProto (2) + pmtu (2) = 20
-        assertEquals(20, value.writeToBytes().length);
+        assertEquals(20, value.toByteArray().length);
     }
 
     @Test
@@ -1214,7 +1224,7 @@ public class BpfCoordinatorTest {
         assertEquals(DOWNSTREAM_MAC, key.dstMac);
         assertArrayEquals(bytes, key.src64);
         // iif (4) + dstMac (6) + padding (6) + src64 (8) = 24
-        assertEquals(24, key.writeToBytes().length);
+        assertEquals(24, key.toByteArray().length);
     }
 
     @Test
@@ -1230,7 +1240,7 @@ public class BpfCoordinatorTest {
         assertEquals(ETH_P_IPV6, value.ethProto);
         assertEquals(1400, value.pmtu);
         // oif (4) + ethDstMac (6) + ethSrcMac (6) + ethProto (2) + pmtu (2) = 20
-        assertEquals(20, value.writeToBytes().length);
+        assertEquals(20, value.toByteArray().length);
     }
 
     @Test
@@ -2936,6 +2946,12 @@ public class BpfCoordinatorTest {
         recvNewNeigh(myIfindex, NEIGH_LL, NUD_REACHABLE, MAC_A);
         verifyNoMoreInteractions(mNetd, mBpfDownstream6Map, mBpfUpstream6Map);
         recvNewNeigh(myIfindex, NEIGH_MC, NUD_REACHABLE, MAC_A);
+        verifyNoMoreInteractions(mNetd, mBpfDownstream6Map, mBpfUpstream6Map);
+
+        // Host's own IPv6 address or invalid downstream addresses are ignored.
+        final InetAddress hostAddr = InetAddresses.parseNumericAddress("2001:db8:1::1");
+        doReturn(false).when(mIpServer).isValidDownstreamAddress(hostAddr, true);
+        recvNewNeigh(myIfindex, hostAddr, NUD_REACHABLE, MAC_A);
         verifyNoMoreInteractions(mNetd, mBpfDownstream6Map, mBpfUpstream6Map);
 
         // A neighbor that is no longer valid causes the rule to be removed.

@@ -21,6 +21,7 @@ import static android.net.NetworkStats.TAG_ALL;
 import static android.net.NetworkStats.UID_ALL;
 import static android.provider.DeviceConfig.NAMESPACE_TETHERING;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.content.Context;
 import android.net.NetworkStats;
@@ -52,9 +53,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Creates {@link NetworkStats} instances by parsing various {@code /proc/}
  * files as needed.
- *
- * @hide
  */
+@Hide
 public class NetworkStatsFactory {
     static {
         System.loadLibrary("service-connectivity");
@@ -241,7 +241,7 @@ public class NetworkStatsFactory {
      *
      * @param limitUid the UID to limit this query to
      * @param limitIfaces the interfaces to limit this query to. Use {@link
-     *     NetworkStats.INTERFACES_ALL} to select all interfaces
+     *     NetworkStats#INTERFACES_ALL} to select all interfaces
      * @param limitTag the tags to limit this query to
      * @return the NetworkStats instance containing network statistics at the present time.
      */

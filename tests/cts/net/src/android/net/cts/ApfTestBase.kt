@@ -219,6 +219,7 @@ abstract class ApfTestBase {
         // successful. Ignore the error as testApfCapabilities() already asserts APF support on the
         // respective VSR releases and all other tests are based on the capabilities indicated.
         runShellCommand("cmd network_stack apf $ifname pause")
+        runShellCommand("cmd network_stack apf $ifname fast-path off")
         caps = getApfCapabilities()
     }
 
@@ -228,6 +229,7 @@ abstract class ApfTestBase {
         handlerThread.join()
 
         if (::ifname.isInitialized) {
+            runShellCommand("cmd network_stack apf $ifname fast-path on")
             runShellCommand("cmd network_stack apf $ifname resume")
         }
         if (::networkCallback.isInitialized) {
@@ -249,6 +251,12 @@ abstract class ApfTestBase {
         return HexDump.hexStringToByteArray(progHexString)
     }
 
+    fun assumeNonHalApiSupported() {
+        val result =
+            runShellCommandOrThrow("cmd network_stack apf $ifname support-non-hal-api").trim()
+        assume().that(result).isEqualTo("true")
+    }
+
     // APF is backwards compatible, i.e. a v6 interpreter supports both v2 and v4 functionality.
     fun assumeApfVersionSupportAtLeast(version: Int) {
         assume().that(caps.apfVersionSupported).isAtLeast(version)
@@ -256,5 +264,9 @@ abstract class ApfTestBase {
 
     fun assumeNotCuttlefish() {
         assume().that(SystemProperties.get("ro.product.board", "")).isNotEqualTo("cutf")
+    }
+
+    fun assumeCuttlefish() {
+        assume().that(SystemProperties.get("ro.product.board", "")).isEqualTo("cutf")
     }
 }

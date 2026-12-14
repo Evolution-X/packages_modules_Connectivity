@@ -153,8 +153,7 @@ class MdnsUtilsTest {
             val mdnsPacket = MdnsPacket.parse(
                 MdnsPacketReader(
                     packet.data,
-                    packet.length,
-                    MdnsFeatureFlags.newBuilder().setAllFlagsForTesting().build()
+                    packet.length
                 )
             )
             if (index != packets.size - 1) {
@@ -434,9 +433,14 @@ class MdnsUtilsTest {
         val interfaceIndex = 99
         val socketKey = mock(SocketKey::class.java)
         doReturn(1234567890L).`when`(socketKey).getCreationCapabilitiesBits()
-        val response = MdnsResponse(0 /* now */, serviceName, interfaceIndex, null /* network */)
+        val builder = MdnsResponse.Builder(
+            0 /* now */,
+            serviceName,
+            interfaceIndex,
+            null /* network */
+        )
         // Set PTR record
-        response.addPointerRecord(MdnsPointerRecord(
+        builder.addPointerRecord(MdnsPointerRecord(
                 serviceType.split(".").toTypedArray(),
                 testElapsedRealtime,
                 false /* cacheFlush */,
@@ -444,22 +448,33 @@ class MdnsUtilsTest {
                 serviceName
         ))
         // Set SRV record.
-        response.serviceRecord = MdnsServiceRecord(serviceName, testElapsedRealtime,
-                false /* cacheFlush */, ttlTime, 0 /* servicePriority */, 0 /* serviceWeight */,
-                port, hostName.split(".").toTypedArray())
+        builder.setServiceRecord(MdnsServiceRecord(
+            serviceName,
+            testElapsedRealtime,
+            false /* cacheFlush */,
+            ttlTime,
+            0 /* servicePriority */,
+            0 /* serviceWeight */,
+            port,
+            hostName.split(".").toTypedArray()
+        ))
         // Set TXT record.
-        response.textRecord = MdnsTextRecord(serviceName,
-                testElapsedRealtime, true /* cacheFlush */, 0L /* ttlMillis */,
-                listOf(MdnsServiceInfo.TextEntry.fromString("somedifferent=entry")))
+        builder.setTextRecord(MdnsTextRecord(
+            serviceName,
+            testElapsedRealtime,
+            true /* cacheFlush */,
+            0L /* ttlMillis */,
+            listOf(MdnsServiceInfo.TextEntry.fromString("somedifferent=entry"))
+        ))
         // Set InetAddress record.
-        response.addInet4AddressRecord(MdnsInetAddressRecord(
+        builder.addInet4AddressRecord(MdnsInetAddressRecord(
                 hostName.split(".").toTypedArray(),
                 testElapsedRealtime,
                 true /* cacheFlush */,
                 0L /* ttlMillis */,
                 InetAddresses.parseNumericAddress(v4Address)
         ))
-        response.addInet6AddressRecord(MdnsInetAddressRecord(
+        builder.addInet6AddressRecord(MdnsInetAddressRecord(
                 hostName.split(".").toTypedArray(),
                 testElapsedRealtime,
                 true /* cacheFlush */,
@@ -469,7 +484,7 @@ class MdnsUtilsTest {
 
         // Convert a MdnsResponse to a MdnsServiceInfo
         val serviceInfo = MdnsUtils.buildMdnsServiceInfoFromResponse(
-                response,
+                builder.build(),
                 serviceType.split(".").toTypedArray(),
                 testElapsedRealtime,
                 socketKey
@@ -507,16 +522,21 @@ class MdnsUtilsTest {
                 serviceTypeArray,
                 serviceInstanceName
         )
-        val response =
-            MdnsResponse(0 /* now */, serviceNameArray, 99 /* interfaceIndex */, null /* network */)
-        response.addPointerRecord(MdnsPointerRecord(
+        val builder =
+            MdnsResponse.Builder(
+                0 /* now */,
+                serviceNameArray,
+                99 /* interfaceIndex */,
+                null /* network */
+            )
+        builder.addPointerRecord(MdnsPointerRecord(
                 serviceTypeArray,
                 120000L /* receiptTimeMillis */,
                 false /* cacheFlush */,
                 0L /* ttlTime */,
                 serviceNameArray
         ))
-        return response
+        return builder.build()
     }
 
     @Test

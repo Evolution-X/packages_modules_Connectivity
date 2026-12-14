@@ -196,8 +196,27 @@ public class MdnsMultinetworkSocketClient implements MdnsSocketClientBase {
         }
 
         @Override
-        public void handlePacket(byte[] recvbuf, int length, InetSocketAddress src) {
-            processResponsePacket(recvbuf, length, mSocketKey);
+        public void onPacketReceived() {
+            ++mReceivedPacketNumber;
+        }
+
+        @Override
+        public void handlePacket(MdnsPacket packet, InetSocketAddress src) {
+            if (mCallback != null) {
+                mCallback.onResponseReceived(packet, mSocketKey);
+            }
+        }
+
+        @Override
+        public boolean acceptResponsesOnly() {
+            return true;
+        }
+
+        @Override
+        public void onParseFailed(int errorCode) {
+            if (mCallback != null) {
+                mCallback.onFailedToParseMdnsResponse(mReceivedPacketNumber, errorCode, mSocketKey);
+            }
         }
     }
 
@@ -329,27 +348,6 @@ public class MdnsMultinetworkSocketClient implements MdnsSocketClientBase {
             } catch (IOException e) {
                 mSharedLog.e("Failed to send a mDNS packet.", e);
             }
-        }
-    }
-
-    private void processResponsePacket(byte[] recvbuf, int length, @NonNull SocketKey socketKey) {
-        int packetNumber = ++mReceivedPacketNumber;
-
-        final MdnsPacket response;
-        try {
-            response = MdnsResponseDecoder.parseResponse(recvbuf, length, mMdnsFeatureFlags);
-        } catch (MdnsPacket.ParseException e) {
-            if (e.code != MdnsResponseErrorCode.ERROR_NOT_RESPONSE_MESSAGE) {
-                mSharedLog.e(e.getMessage(), e);
-                if (mCallback != null) {
-                    mCallback.onFailedToParseMdnsResponse(packetNumber, e.code, socketKey);
-                }
-            }
-            return;
-        }
-
-        if (mCallback != null) {
-            mCallback.onResponseReceived(response, socketKey);
         }
     }
 

@@ -29,18 +29,18 @@ import static android.net.ConnectivityManager.FIREWALL_CHAIN_POWERSAVE;
 import static android.net.ConnectivityManager.FIREWALL_CHAIN_RESTRICTED;
 import static android.net.ConnectivityManager.FIREWALL_CHAIN_STANDBY;
 
+import android.annotation.Hide;
 import android.util.Pair;
 
-import com.android.net.module.util.Struct;
+import com.android.net.module.util.S32;
 
 import java.util.Arrays;
 import java.util.List;
 
 /**
  * BpfNetMaps related constants that can be shared among modules.
- *
- * @hide
  */
+@Hide
 // Note that this class should be put into bootclasspath instead of static libraries.
 // Because modules could have different copies of this class if this is statically linked,
 // which would be problematic if the definitions in these modules are not synchronized.
@@ -52,8 +52,6 @@ public class BpfNetMapsConstants {
             "/sys/fs/bpf/netd_shared/map_netd_configuration_map";
     public static final String UID_OWNER_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_uid_owner_map";
-    public static final String UID_PERMISSION_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_uid_permission_map";
     public static final String COOKIE_TAG_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map";
     public static final String DATA_SAVER_ENABLED_MAP_PATH =
@@ -62,33 +60,28 @@ public class BpfNetMapsConstants {
             "/sys/fs/bpf/netd_shared/map_netd_ingress_discard_map";
     public static final String LOCAL_NET_ACCESS_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_local_net_access_map";
-    public static final String LOCAL_NET_BLOCKED_UID_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_local_net_blocked_uid_map";
     public static final String LOCAL_NET_UID_HOST_ALLOWLIST_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_local_net_uid_host_allowlist_map";
     public static final String LOCAL_NET_CACHE_GENERATION_ID_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_local_net_cache_generation_id_map";
-    public static final String UID_MIGRATION_ENABLED_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_uid_migration_enabled_map";
-    public static final String PERMISSION_PROPAGATION_ENABLED_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_permission_propagation_enabled_map";
-    public static final String LOCAL_NET_NOTE_OP_ENABLED_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_local_net_note_op_enabled_map";
     public static final String UID_PERMISSION_CHUNK_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_uid_permission_chunk_map";
     public static final String L4S_ENABLED_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_l4s_accecn_enabled_map";
     public static final String LOOPBACK_ACCESS_METRICS_ENABLED_MAP_PATH =
             "/sys/fs/bpf/netd_shared/map_netd_loopback_access_metrics_enabled_map";
-    public static final String LOOPBACK_CHECKS_ENABLED_MAP_PATH =
-            "/sys/fs/bpf/netd_shared/map_netd_loopback_checks_enabled_map";
+    public static final String LOOPBACK_PERMISSION_ENABLED_MAP_PATH =
+            "/sys/fs/bpf/netd_shared/map_netd_loopback_permission_enabled_map";
+    public static final String TCP_METRICS_RINGBUF_PATH =
+            "/sys/fs/bpf/netd_shared/map_netd_tcp_metrics_ringbuf";
 
     public static final String L4S_SOCKOPS_PROGRAM_PATH =
-            "/sys/fs/bpf/netd_shared/prog_netd_sockops_accecn_option";
+            "/sys/fs/bpf/netd_shared/prog_netd_sockops_prog";
 
-    public static final Struct.S32 UID_RULES_CONFIGURATION_KEY = new Struct.S32(0);
-    public static final Struct.S32 CURRENT_STATS_MAP_CONFIGURATION_KEY = new Struct.S32(1);
-    public static final Struct.S32 DATA_SAVER_ENABLED_KEY = new Struct.S32(0);
+    public static final S32 UID_RULES_CONFIGURATION_KEY = new S32(0);
+    public static final S32 CURRENT_STATS_MAP_CONFIGURATION_KEY = new S32(1);
+    public static final S32 DATA_SAVER_ENABLED_KEY = new S32(0);
+    public static final S32 L4S_ENABLED_KEY = new S32(0);
 
     public static final short DATA_SAVER_DISABLED = 0;
     public static final short DATA_SAVER_ENABLED = 1;

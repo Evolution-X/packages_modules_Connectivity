@@ -27,6 +27,7 @@ import static android.net.BpfNetMapsConstants.DOZABLE_MATCH;
 import static android.net.BpfNetMapsConstants.HAPPY_BOX_MATCH;
 import static android.net.BpfNetMapsConstants.IIF_MATCH;
 import static android.net.BpfNetMapsConstants.LOCKDOWN_VPN_MATCH;
+import static android.net.BpfNetMapsConstants.L4S_ENABLED_KEY;
 import static android.net.BpfNetMapsConstants.LOW_POWER_STANDBY_MATCH;
 import static android.net.BpfNetMapsConstants.NO_MATCH;
 import static android.net.BpfNetMapsConstants.OEM_DENY_1_MATCH;
@@ -60,13 +61,14 @@ import static android.net.ConnectivityManager.FIREWALL_CHAIN_RESTRICTED;
 import static android.net.ConnectivityManager.FIREWALL_CHAIN_STANDBY;
 import static android.net.ConnectivityManager.FIREWALL_RULE_ALLOW;
 import static android.net.ConnectivityManager.FIREWALL_RULE_DENY;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_AUTOMATIC;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_DISABLED;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_ENABLED;
 import static android.net.INetd.PERMISSION_INTERNET;
 import static android.net.INetd.PERMISSION_NONE;
-import static android.net.INetd.PERMISSION_UNINSTALLED;
-import static android.net.INetd.PERMISSION_UPDATE_DEVICE_STATS;
 import static android.net.InetAddresses.parseNumericAddress;
 import static android.permission.flags.Flags.FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED;
-import static android.permission.flags.Flags.FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED;
+import static android.permission.flags.Flags.FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED;
 import static android.system.OsConstants.EINVAL;
 import static android.system.OsConstants.ENOMEM;
 import static android.system.OsConstants.ENOSPC;
@@ -97,9 +99,6 @@ import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISS
 import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISSION_INTERNET;
 import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISSION_UNINSTALLED;
 import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS;
-import static com.android.tethering.flags.Flags.FLAG_COLLECT_BETA_METRICS;
-import static com.android.tethering.flags.Flags.FLAG_LOOPBACK_ACCESS_METRICS;
-import static com.android.tethering.flags.Flags.FLAG_PERMISSION_MAP_UID_MIGRATION;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -136,17 +135,16 @@ import android.util.SparseIntArray;
 import androidx.test.filters.SmallTest;
 
 import com.android.modules.utils.build.SdkLevel;
+import com.android.net.module.util.Bool;
 import com.android.net.module.util.BpfBoolean;
 import com.android.net.module.util.IBpfMap;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.S64;
 import com.android.net.module.util.SdkUtil;
-import com.android.net.module.util.Struct.Bool;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.S64;
-import com.android.net.module.util.Struct.U32;
-import com.android.net.module.util.Struct.U8;
+import com.android.net.module.util.U32;
+import com.android.net.module.util.U8;
 import com.android.net.module.util.bpf.CookieTagMapValue;
 import com.android.net.module.util.bpf.IngressDiscardKey;
-import com.android.net.module.util.bpf.IngressDiscardValue;
 import com.android.net.module.util.bpf.LocalNetAccessKey;
 import com.android.net.module.util.bpf.LocalNetUidHostAllowlistKey;
 import com.android.net.module.util.bpf.UidPermissionChunk;
@@ -156,8 +154,8 @@ import com.android.testutils.DevSdkIgnoreRule.IgnoreAfter;
 import com.android.testutils.DevSdkIgnoreRule.IgnoreUpTo;
 import com.android.testutils.DevSdkIgnoreRunner;
 import com.android.testutils.TestBpfMap;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule;
-import com.android.testutils.com.android.testutils.SetFeatureFlagsRule.FeatureFlag;
+import com.android.testutils.SetFeatureFlagsRule;
+import com.android.testutils.SetFeatureFlagsRule.FeatureFlag;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -179,9 +177,6 @@ import java.util.List;
 @DevSdkIgnoreRule.IgnoreUpTo(Build.VERSION_CODES.R)
 public final class BpfNetMapsTest {
     private static final String TAG = "BpfNetMapsTest";
-
-    @Rule
-    public final DevSdkIgnoreRule ignoreRule = new DevSdkIgnoreRule();
 
     final HashMap<String, Boolean> mFeatureFlags = new HashMap<>();
     // This will set feature flags from @FeatureFlag annotations
@@ -240,9 +235,6 @@ public final class BpfNetMapsTest {
     private final IBpfMap<S32, U32> mConfigurationMap = new TestBpfMap<>(S32.class, U32.class);
     private final IBpfMap<S32, UidOwnerValue> mUidOwnerMap =
             new TestBpfMap<>(S32.class, UidOwnerValue.class);
-    private final IBpfMap<S32, U8> mUidPermissionMap = new TestBpfMap<>(S32.class, U8.class);
-    private final IBpfMap<U32, Bool> mLocalNetBlockedUidMap =
-            new TestBpfMap<>(U32.class, Bool.class);
     private final IBpfMap<LocalNetAccessKey, Bool> mLocalNetAccessMap =
             spy(new TestBpfMap<>(LocalNetAccessKey.class, Bool.class));
     private final IBpfMap<LocalNetUidHostAllowlistKey, Bool> mLocalNetUidHostAllowlistMap =
@@ -252,21 +244,13 @@ public final class BpfNetMapsTest {
     private final IBpfMap<S64, CookieTagMapValue> mCookieTagMap =
             spy(new TestBpfMap<>(S64.class, CookieTagMapValue.class));
     private final IBpfMap<S32, U8> mDataSaverEnabledMap = new TestBpfMap<>(S32.class, U8.class);
-    private final IBpfMap<IngressDiscardKey, IngressDiscardValue> mIngressDiscardMap =
-            new TestBpfMap<>(IngressDiscardKey.class, IngressDiscardValue.class);
+    private final IBpfMap<IngressDiscardKey, S32> mIngressDiscardMap =
+            new TestBpfMap<>(IngressDiscardKey.class, S32.class);
     private final IBpfMap<S32, UidPermissionChunk> mUidPermissionChunkMap =
             new TestBpfMap<>(S32.class, UidPermissionChunk.class);
-    private final BpfBoolean mUidMigrationEnabledBpfBoolean =
-            new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
-    private final BpfBoolean mPermissionPropagationEnabledBpfBoolean =
-            new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
-    private final BpfBoolean mLocalNetNoteOpsEnabledBpfBoolean =
-            new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
-    private final BpfBoolean mL4sEnabledMap =
-            new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
-    private final BpfBoolean mLoopbackAccessMetricsEnabledBpfBoolean =
-            new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
-    private final BpfBoolean mLoopbackChecksEnabledBpfBoolean =
+    private final IBpfMap<S32, U8> mL4sEnabledMap =
+            new TestBpfMap<>(S32.class, U8.class);
+    private final BpfBoolean mLoopbackPermissionEnabledBpfBoolean =
             new BpfBoolean(new TestBpfMap<>(S32.class, Bool.class));
 
     @Before
@@ -276,19 +260,12 @@ public final class BpfNetMapsTest {
         doReturn(TEST_IF_INDEX).when(mInterfaceTracker).getInterfaceIndex(TEST_IF_NAME);
         doReturn(TEST_IF_NAME).when(mDeps).getIfName(TEST_IF_INDEX);
         doReturn(0).when(mDeps).synchronizeKernelRCU();
-        doAnswer(invocation -> mFeatureFlags.getOrDefault(FLAG_PERMISSION_MAP_UID_MIGRATION, false))
-                .when(mDeps).isPermissionMapUidMigrationEnabled();
         doAnswer(invocation -> mFeatureFlags.getOrDefault(
                         FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, true))
                 .when(mDeps).isAccessLocalNetworkPermissionEnabled();
-        doAnswer(invocation -> mFeatureFlags.getOrDefault(FLAG_LOOPBACK_ACCESS_METRICS, false))
-                .when(mDeps).isLoopbackAccessMetricsEnabled();
         doAnswer(invocation -> mFeatureFlags.getOrDefault(
-                        FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED, false))
-                .when(mDeps).isLoopbackChecksEnabled();
-        doAnswer(invocation -> mFeatureFlags.getOrDefault(
-                FLAG_COLLECT_BETA_METRICS, false))
-                .when(mDeps).isBetaMetricsEnabled();
+                        FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED, false))
+                .when(mDeps).isLoopbackPermissionEnabled();
         doReturn(SdkUtil.isAtLeast26Q2()).when(mDeps).isL4sProgramLoaded();
         BpfNetMaps.setConfigurationMapForTest(mConfigurationMap);
         mConfigurationMap.updateEntry(UID_RULES_CONFIGURATION_KEY, new U32(0));
@@ -296,24 +273,19 @@ public final class BpfNetMapsTest {
                 CURRENT_STATS_MAP_CONFIGURATION_KEY, new U32(STATS_SELECT_MAP_A));
         mLocalNetCacheGenerationIdMap.insertEntry(new U32(0), new S64(0));
         BpfNetMaps.setUidOwnerMapForTest(mUidOwnerMap);
-        BpfNetMaps.setUidPermissionMapForTest(mUidPermissionMap);
         BpfNetMaps.setLocalNetAccessMapForTest(mLocalNetAccessMap);
-        BpfNetMaps.setLocalNetBlockedUidMapForTest(mLocalNetBlockedUidMap);
         BpfNetMaps.setLocalNetUidHostAllowlistMapForTest(mLocalNetUidHostAllowlistMap);
         BpfNetMaps.setLocalNetCacheGenerationIdMapForTest(mLocalNetCacheGenerationIdMap);
         BpfNetMaps.setCookieTagMapForTest(mCookieTagMap);
         BpfNetMaps.setDataSaverEnabledMapForTest(mDataSaverEnabledMap);
         BpfNetMaps.setL4sEnabledMapForTest(mL4sEnabledMap);
         mDataSaverEnabledMap.updateEntry(DATA_SAVER_ENABLED_KEY, new U8(DATA_SAVER_DISABLED));
+        mL4sEnabledMap.updateEntry(L4S_ENABLED_KEY,
+                new U8((short) L4S_DEVELOPER_OPTION_DISABLED));
         BpfNetMaps.setIngressDiscardMapForTest(mIngressDiscardMap);
-        BpfNetMaps.setUidMigrationEnabledBpfBooleanForTest(mUidMigrationEnabledBpfBoolean);
-        BpfNetMaps.setPermissionPropagationEnabledBpfBooleanForTest(
-                mPermissionPropagationEnabledBpfBoolean);
-        BpfNetMaps.setLocalNetNoteOpsEnabledBpfBooleanForTest(mLocalNetNoteOpsEnabledBpfBoolean);
         BpfNetMaps.setUidPermissionChunkMapForTest(mUidPermissionChunkMap);
-        BpfNetMaps.setLoopbackAccessMetricsEnabledBpfBooleanForTest(
-                mLoopbackAccessMetricsEnabledBpfBoolean);
-        BpfNetMaps.setLoopbackChecksEnabledBpfBooleanForTest(mLoopbackChecksEnabledBpfBoolean);
+        BpfNetMaps.setLoopbackPermissionEnabledBpfBooleanForTest(
+                mLoopbackPermissionEnabledBpfBoolean);
         BpfNetMaps.setInitializedForTest(false);
         mBpfNetMaps = new BpfNetMaps(mContext, mNetd, mDeps, mInterfaceTracker);
     }
@@ -325,7 +297,11 @@ public final class BpfNetMapsTest {
         verify(mNetd).firewallAddUidInterfaceRules(TEST_IF_NAME, TEST_UIDS);
         mBpfNetMaps.removeUidInterfaceRules(TEST_UIDS);
         verify(mNetd).firewallRemoveUidInterfaceRules(TEST_UIDS);
-        mBpfNetMaps.setNetPermForUids(PERMISSION_INTERNET, TEST_UIDS);
+        final SparseIntArray permissionsUids = new SparseIntArray();
+        for (final int uid : TEST_UIDS) {
+            permissionsUids.put(uid, PERMISSION_INTERNET);
+        }
+        mBpfNetMaps.setPermListForUids(permissionsUids);
         verify(mNetd).trafficSetNetPermForUids(PERMISSION_INTERNET, TEST_UIDS);
         verify(mDeps).writeStats(
                 CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_NETD_SET_PERMISSION_INTERNET,
@@ -384,76 +360,6 @@ public final class BpfNetMapsTest {
         assertEquals(oldGenId + 2, newGenId);
     }
 
-    private void doTestAddLocalNetAccessMapEvent(int errno, int event) throws Exception {
-        if (errno != 0) {
-            doThrow(new ErrnoException("updateEntry", errno))
-                    .when(mLocalNetAccessMap).updateEntry(any(), any());
-        } else {
-            doNothing().when(mLocalNetAccessMap).updateEntry(any(), any());
-        }
-
-        mBpfNetMaps.addLocalNetAccess(160, TEST_IF_NAME,
-                Inet4Address.getByName("196.68.0.0"), 0, 0, true);
-
-        verify(mDeps).writeStats(event, 1);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetAccessMapFailure_ENOMEM() throws Exception {
-        doTestAddLocalNetAccessMapEvent(ENOMEM,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ENOMEM);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetAccessMapFailure_ENOSPC() throws Exception {
-        doTestAddLocalNetAccessMapEvent(ENOSPC,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ENOSPC);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetAccessMapFailure_EINVAL() throws Exception {
-        doTestAddLocalNetAccessMapEvent(EINVAL,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ERROR);
-    }
-
-    private void doTestAddLocalNetUidHostAccessMapEvent(int errno, int event) throws Exception {
-        if (errno != 0) {
-            doThrow(new ErrnoException("updateEntry", errno))
-                    .when(mLocalNetUidHostAllowlistMap).updateEntry(any(), any());
-        } else {
-            doNothing().when(mLocalNetUidHostAllowlistMap).updateEntry(any(), any());
-        }
-
-        mBpfNetMaps.addLocalNetUidAccess(TEST_UID, TEST_IF_NAME);
-
-        verify(mDeps).writeStats(event, 1);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetUidAccessMapFailure_ENOMEM() throws Exception {
-        doTestAddLocalNetUidHostAccessMapEvent(ENOMEM,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ENOMEM);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetUidAccessMapFailure_ENOSPC() throws Exception {
-        doTestAddLocalNetUidHostAccessMapEvent(ENOSPC,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ENOSPC);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddLocalNetUidAccessMapFailure_EINVAL() throws Exception {
-        doTestAddLocalNetUidHostAccessMapEvent(EINVAL,
-                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ERROR);
-    }
-
-
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     public void testAddLocalNetAccessAfterV_withIPv6() throws Exception {
@@ -490,6 +396,75 @@ public final class BpfNetMapsTest {
 
         // As we tried to add incorrect interface, it would be skipped and map should be empty.
         assertTrue(mLocalNetAccessMap.isEmpty());
+    }
+
+    private void doTestAddLocalNetAccessMapEvent(int errno, int event) throws Exception {
+        if (errno != 0) {
+            doThrow(new ErrnoException("updateEntry", errno))
+                    .when(mLocalNetAccessMap).updateEntry(any(), any());
+        } else {
+            doNothing().when(mLocalNetAccessMap).updateEntry(any(), any());
+        }
+
+        mBpfNetMaps.addLocalNetAccess(160, TEST_IF_NAME,
+                Inet4Address.getByName("196.68.0.0"), 0, 0, true);
+
+        verify(mDeps).writeStats(event, 1);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetAccessMapFailure_ENOMEM() throws Exception {
+        doTestAddLocalNetAccessMapEvent(ENOMEM,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ENOMEM);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetAccessMapFailure_ENOSPC() throws Exception {
+        doTestAddLocalNetAccessMapEvent(ENOSPC,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ENOSPC);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetAccessMapFailure_EINVAL() throws Exception {
+        doTestAddLocalNetAccessMapEvent(EINVAL,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_NET_ERROR);
+    }
+
+    private void doTestAddLocalNetUidHostAccessMapEvent(int errno, int event) throws Exception {
+        if (errno != 0) {
+            doThrow(new ErrnoException("updateEntry", errno))
+                    .when(mLocalNetUidHostAllowlistMap).updateEntry(any(), any());
+        } else {
+            doNothing().when(mLocalNetUidHostAllowlistMap).updateEntry(any(), any());
+        }
+
+        mBpfNetMaps.addLocalNetUidAccess(TEST_UID, TEST_IF_NAME);
+
+        verify(mDeps).writeStats(event, 1);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetUidAccessMapFailure_ENOMEM() throws Exception {
+        doTestAddLocalNetUidHostAccessMapEvent(ENOMEM,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ENOMEM);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetUidAccessMapFailure_ENOSPC() throws Exception {
+        doTestAddLocalNetUidHostAccessMapEvent(ENOSPC,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ENOSPC);
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
+    public void testAddLocalNetUidAccessMapFailure_EINVAL() throws Exception {
+        doTestAddLocalNetUidHostAccessMapEvent(EINVAL,
+                CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED__EVENT_TYPE__CRITICAL_COUNTS_EVENT_TYPE_LNP_TRIE_HOST_ERROR);
     }
 
     @Test
@@ -606,81 +581,6 @@ public final class BpfNetMapsTest {
         // Ensure the generation ID is incremented
         long genId = mLocalNetCacheGenerationIdMap.getValue(new U32(0)).val;
         assertEquals(2, genId);
-    }
-
-    @Test
-    @IgnoreAfter(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddUidToLocalNetBlockMapBeforeV() {
-        assertThrows(UnsupportedOperationException.class, () ->
-                mBpfNetMaps.addUidToLocalNetBlockMap(0));
-    }
-
-    @Test
-    @IgnoreAfter(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testIsUidBlockedFromUsingLocalNetworkBeforeV() {
-        assertThrows(UnsupportedOperationException.class, () ->
-                mBpfNetMaps.isUidBlockedFromUsingLocalNetwork(0));
-    }
-
-    @Test
-    @IgnoreAfter(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testRemoveUidFromLocalNetBlockMapBeforeV() {
-        assertThrows(UnsupportedOperationException.class, () ->
-                mBpfNetMaps.removeUidFromLocalNetBlockMap(0));
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testAddUidFromLocalNetBlockMapAfterV() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-
-        assertTrue(mLocalNetAccessMap.isEmpty());
-
-        mBpfNetMaps.addUidToLocalNetBlockMap(uid0);
-        assertTrue(mLocalNetBlockedUidMap.getValue(new U32(uid0)).val);
-        assertNull(mLocalNetBlockedUidMap.getValue(new U32(uid1)));
-
-        mBpfNetMaps.addUidToLocalNetBlockMap(uid1);
-        assertTrue(mLocalNetBlockedUidMap.getValue(new U32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testIsUidBlockedFromUsingLocalNetworkAfterV() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-
-        assertTrue(mLocalNetAccessMap.isEmpty());
-
-        mLocalNetBlockedUidMap.updateEntry(new U32(uid0), new Bool(true));
-        assertTrue(mBpfNetMaps.isUidBlockedFromUsingLocalNetwork(uid0));
-        assertFalse(mBpfNetMaps.isUidBlockedFromUsingLocalNetwork(uid1));
-
-        mLocalNetBlockedUidMap.updateEntry(new U32(uid1), new Bool(true));
-        assertTrue(mBpfNetMaps.isUidBlockedFromUsingLocalNetwork(uid1));
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testRemoveUidFromLocalNetBlockMapAfterV() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-
-        assertTrue(mLocalNetAccessMap.isEmpty());
-
-        mLocalNetBlockedUidMap.updateEntry(new U32(uid0), new Bool(true));
-        mLocalNetBlockedUidMap.updateEntry(new U32(uid1), new Bool(true));
-
-        assertTrue(mLocalNetBlockedUidMap.getValue(new U32(uid0)).val);
-        assertTrue(mLocalNetBlockedUidMap.getValue(new U32(uid1)).val);
-
-        mBpfNetMaps.removeUidFromLocalNetBlockMap(uid0);
-        assertNull(mLocalNetBlockedUidMap.getValue(new U32(uid0)));
-        assertTrue(mLocalNetBlockedUidMap.getValue(new U32(uid1)).val);
-
-        mBpfNetMaps.removeUidFromLocalNetBlockMap(uid1);
-        assertNull(mLocalNetBlockedUidMap.getValue(new U32(uid1)));
     }
 
     @Test
@@ -1261,139 +1161,9 @@ public final class BpfNetMapsTest {
                 () -> mBpfNetMaps.replaceUidChain(FIREWALL_CHAIN_DOZABLE, TEST_UIDS));
     }
 
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsGrantInternetPermission() throws Exception {
-        mBpfNetMaps.setNetPermForUids(PERMISSION_INTERNET, TEST_UIDS);
-
-        assertTrue(mUidPermissionMap.isEmpty());
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsGrantUpdateStatsPermission() throws Exception {
-        mBpfNetMaps.setNetPermForUids(PERMISSION_UPDATE_DEVICE_STATS, TEST_UIDS);
-
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        assertEquals(PERMISSION_UPDATE_DEVICE_STATS, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(PERMISSION_UPDATE_DEVICE_STATS, mUidPermissionMap.getValue(new S32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsGrantMultiplePermissions() throws Exception {
-        final int permission = PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS;
-        mBpfNetMaps.setNetPermForUids(permission, TEST_UIDS);
-
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsRevokeInternetPermission() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        mBpfNetMaps.setNetPermForUids(PERMISSION_INTERNET, TEST_UIDS);
-        mBpfNetMaps.setNetPermForUids(PERMISSION_NONE, new int[]{uid0});
-
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertNull(mUidPermissionMap.getValue(new S32(uid1)));
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsRevokeUpdateDeviceStatsPermission() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        mBpfNetMaps.setNetPermForUids(PERMISSION_UPDATE_DEVICE_STATS, TEST_UIDS);
-        mBpfNetMaps.setNetPermForUids(PERMISSION_NONE, new int[]{uid0});
-
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(PERMISSION_UPDATE_DEVICE_STATS, mUidPermissionMap.getValue(new S32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsRevokeMultiplePermissions() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        final int permission = PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS;
-        mBpfNetMaps.setNetPermForUids(permission, TEST_UIDS);
-        mBpfNetMaps.setNetPermForUids(PERMISSION_NONE, new int[]{uid0});
-
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsPermissionUninstalled() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        final int permission = PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS;
-        mBpfNetMaps.setNetPermForUids(permission, TEST_UIDS);
-        mBpfNetMaps.setNetPermForUids(PERMISSION_UNINSTALLED, new int[]{uid0});
-
-        assertNull(mUidPermissionMap.getValue(new S32(uid0)));
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid1)).val);
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetNetPermForUidsDuplicatedRequestSilentlyIgnored() throws Exception {
-        final int uid0 = TEST_UIDS[0];
-        final int uid1 = TEST_UIDS[1];
-        final int permission = PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS;
-
-        mBpfNetMaps.setNetPermForUids(permission, TEST_UIDS);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid1)).val);
-
-        mBpfNetMaps.setNetPermForUids(permission, TEST_UIDS);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(permission, mUidPermissionMap.getValue(new S32(uid1)).val);
-
-        mBpfNetMaps.setNetPermForUids(PERMISSION_NONE, TEST_UIDS);
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid1)).val);
-
-        mBpfNetMaps.setNetPermForUids(PERMISSION_NONE, TEST_UIDS);
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid0)).val);
-        assertEquals(PERMISSION_NONE, mUidPermissionMap.getValue(new S32(uid1)).val);
-
-        mBpfNetMaps.setNetPermForUids(PERMISSION_UNINSTALLED, TEST_UIDS);
-        assertNull(mUidPermissionMap.getValue(new S32(uid0)));
-        assertNull(mUidPermissionMap.getValue(new S32(uid1)));
-
-        mBpfNetMaps.setNetPermForUids(PERMISSION_UNINSTALLED, TEST_UIDS);
-        assertNull(mUidPermissionMap.getValue(new S32(uid0)));
-        assertNull(mUidPermissionMap.getValue(new S32(uid1)));
-    }
-
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
     @IgnoreUpTo(Build.VERSION_CODES.TIRAMISU)
     @Test
-    public void testGetNetPermFoUid_uidMigrationDisabled() throws Exception {
-        mUidPermissionMap.deleteEntry(new S32(TEST_UID));
-        assertEquals(PERMISSION_INTERNET, mBpfNetMaps.getNetPermForUid(TEST_UID));
-
-        mUidPermissionMap.updateEntry(new S32(TEST_UID), new U8((short) PERMISSION_NONE));
-        assertEquals(PERMISSION_NONE, mBpfNetMaps.getNetPermForUid(TEST_UID));
-
-        mUidPermissionMap.updateEntry(new S32(TEST_UID),
-                new U8((short) (PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS)));
-        assertEquals(PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS,
-                mBpfNetMaps.getNetPermForUid(TEST_UID));
-    }
-
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.TIRAMISU)
-    @Test
-    public void testGetNetPermFoUid_uidMigrationEnabled() throws Exception {
+    public void testGetNetPermForUid() throws Exception {
         mUidPermissionChunkMap.deleteEntry(new S32(getChunkId(TEST_UID)));
         assertEquals(TRAFFIC_PERMISSION_INTERNET, mBpfNetMaps.getNetPermForUid(TEST_UID));
 
@@ -1417,8 +1187,7 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.TIRAMISU)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    public void testGetChunkPermForUid_uidMigrationEnabled() throws Exception {
+    public void testGetChunkPermForUid() throws Exception {
         mUidPermissionChunkMap.deleteEntry(new S32(getChunkId(TEST_UID_2)));
         assertEquals(PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -1430,14 +1199,6 @@ public final class BpfNetMapsTest {
         assertEquals(
             PERMISSION_BIT_NONE,
             mBpfNetMaps.getChunkPermForUid(TEST_UID_2 + UIDS_PER_INT64));
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.TIRAMISU)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    public void testGetChunkPermForUid_uidMigrationDisabled() throws Exception {
-        assertThrows(UnsupportedOperationException.class,
-                () -> mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
     }
 
     @Test
@@ -1475,10 +1236,15 @@ public final class BpfNetMapsTest {
         mUidOwnerMap.updateEntry(new S32(0), new UidOwnerValue(0, 0));
         mUidOwnerMap.updateEntry(new S32(1), new UidOwnerValue(0, 0));
 
-        // mUidPermissionMap has 3 entries
-        mUidPermissionMap.updateEntry(new S32(0), new U8((short) 0));
-        mUidPermissionMap.updateEntry(new S32(1), new U8((short) 0));
-        mUidPermissionMap.updateEntry(new S32(2), new U8((short) 0));
+        // mUidPermissionChunkMap has 3 AppID entries
+        SparseIntArray permissionsUids = new SparseIntArray();
+        permissionsUids.put(0, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(1, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(2, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(MOCK_USER2.getUid(0), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(MOCK_USER2.getUid(1), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(MOCK_USER2.getUid(2), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        mBpfNetMaps.setChunkPermListForUids(permissionsUids);
 
         final int ret = mBpfNetMaps.pullBpfMapInfoAtom(NETWORK_BPF_MAP_INFO, new ArrayList<>());
         assertEquals(StatsManager.PULL_SUCCESS, ret);
@@ -1501,33 +1267,6 @@ public final class BpfNetMapsTest {
         assertEquals(StatsManager.PULL_SKIP, ret);
     }
 
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    public void testPullBpfMapInfo_uidMigrationEnabled() throws Exception {
-        // mCookieTagMap has 1 entry
-        mCookieTagMap.updateEntry(new S64(0), new CookieTagMapValue(0, 0));
-
-        // mUidOwnerMap has 2 entries
-        mUidOwnerMap.updateEntry(new S32(0), new UidOwnerValue(0, 0));
-        mUidOwnerMap.updateEntry(new S32(1), new UidOwnerValue(0, 0));
-
-        // mUidPermissionMap has 3 entries
-        SparseIntArray permissionsUids = new SparseIntArray();
-        permissionsUids.put(0, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        permissionsUids.put(1, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        permissionsUids.put(2, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        permissionsUids.put(MOCK_USER2.getUid(0), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        permissionsUids.put(MOCK_USER2.getUid(1), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        permissionsUids.put(MOCK_USER2.getUid(2), PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
-        mBpfNetMaps.setChunkPermListForUids(permissionsUids);
-
-        final int ret = mBpfNetMaps.pullBpfMapInfoAtom(NETWORK_BPF_MAP_INFO, new ArrayList<>());
-        assertEquals(StatsManager.PULL_SUCCESS, ret);
-        verify(mDeps).buildStatsEvent(
-                1 /* cookieTagMapSize */, 2 /* uidOwnerMapSize */, 3 /* uidPermissionMapSize */);
-    }
-
     private void assertDumpContains(final String dump, final String message) {
         assertTrue(String.format("dump(%s) does not contain '%s'", dump, message),
                 dump.contains(message));
@@ -1539,27 +1278,7 @@ public final class BpfNetMapsTest {
         return sw.toString();
     }
 
-    private void doTestDumpUidPermissionMap(final int permission, final String permissionString)
-            throws Exception {
-        mUidPermissionMap.updateEntry(new S32(TEST_UID), new U8((short) permission));
-        assertDumpContains(getDump(), TEST_UID + " " + permissionString);
-    }
 
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testDumpUidPermissionMap() throws Exception {
-        doTestDumpUidPermissionMap(PERMISSION_NONE, "PERMISSION_NONE");
-        doTestDumpUidPermissionMap(PERMISSION_INTERNET | PERMISSION_UPDATE_DEVICE_STATS,
-                "PERMISSION_INTERNET PERMISSION_UPDATE_DEVICE_STATS");
-    }
-
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testDumpUidPermissionMapInvalidPermission() throws Exception {
-        doTestDumpUidPermissionMap(PERMISSION_UNINSTALLED, "PERMISSION_UNINSTALLED error!");
-        doTestDumpUidPermissionMap(PERMISSION_INTERNET | 1 << 6,
-                "PERMISSION_INTERNET PERMISSION_UNKNOWN(64)");
-    }
 
     void doTestDumpUidOwnerMap(final int iif, final long match, final String matchString)
             throws Exception {
@@ -1734,20 +1453,18 @@ public final class BpfNetMapsTest {
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
     public void testSetIngressDiscardRule_V4address() throws Exception {
         mBpfNetMaps.setIngressDiscardRule(TEST_V4_ADDRESS, TEST_IF_NAME);
-        final IngressDiscardValue val = mIngressDiscardMap.getValue(new IngressDiscardKey(
+        final S32 val = mIngressDiscardMap.getValue(new IngressDiscardKey(
                 TEST_V4_ADDRESS));
-        assertEquals(TEST_IF_INDEX, val.iif1);
-        assertEquals(TEST_IF_INDEX, val.iif2);
+        assertEquals(TEST_IF_INDEX, val.val);
     }
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
     public void testSetIngressDiscardRule_V6address() throws Exception {
         mBpfNetMaps.setIngressDiscardRule(TEST_V6_ADDRESS, TEST_IF_NAME);
-        final IngressDiscardValue val =
+        final S32 val =
                 mIngressDiscardMap.getValue(new IngressDiscardKey(TEST_V6_ADDRESS));
-        assertEquals(TEST_IF_INDEX, val.iif1);
-        assertEquals(TEST_IF_INDEX, val.iif2);
+        assertEquals(TEST_IF_INDEX, val.val);
     }
 
     @Test
@@ -1955,92 +1672,21 @@ public final class BpfNetMapsTest {
     }
 
     @Test
-    @FeatureFlag(name = FLAG_LOOPBACK_ACCESS_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testLoopbackAccessMetricsDisabled() throws Exception {
-        assertFalse(mLoopbackAccessMetricsEnabledBpfBoolean.get());
+    @FeatureFlag(name = FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED, enabled = false)
+    @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    public void testDumpLoopbackPermissionEnabledDisabled() throws Exception {
+        assertDumpContains(getDump(), "sLoopbackPermissionEnabledBpfBoolean: false");
     }
 
     @Test
-    @FeatureFlag(name = FLAG_LOOPBACK_ACCESS_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testLoopbackAccessMetricsEnabled() throws Exception {
-        assertTrue(mLoopbackAccessMetricsEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_LOOPBACK_ACCESS_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLoopbackAccessMetricsDisabled() throws Exception {
-        assertDumpContains(getDump(), "sLoopbackAccessMetricsEnabledBpfBoolean: false");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_LOOPBACK_ACCESS_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLoopbackAccessMetricsEnabled() throws Exception {
-        assertDumpContains(getDump(), "sLoopbackAccessMetricsEnabledBpfBoolean: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testLoopbackChecksDisabled() throws Exception {
-        assertFalse(mLoopbackChecksEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testLoopbackChecksEnabled() throws Exception {
-        assertTrue(mLoopbackChecksEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLoopbackChecksDisabled() throws Exception {
-        assertDumpContains(getDump(), "sLoopbackChecksEnabledBpfBoolean: false");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_USE_LOOPBACK_INTERFACE_PERMISSION_ENABLED, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLoopbackChecksEnabled() throws Exception {
-        assertDumpContains(getDump(), "sLoopbackChecksEnabledBpfBoolean: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetUidMigrationDisabled() throws Exception {
-        assertFalse(mUidMigrationEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testSetUidMigrationEnabled() throws Exception {
-        assertTrue(mUidMigrationEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testDumpUidMigrationMapDisabled() throws Exception {
-        assertDumpContains(getDump(), "sUidMigrationEnabledBpfBoolean: false");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    public void testDumpUidMigrationMapEnsabled() throws Exception {
-        assertDumpContains(getDump(), "sUidMigrationEnabledBpfBoolean: true");
+    @FeatureFlag(name = FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED, enabled = true)
+    @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    public void testDumpLoopbackPermissionEnabledEnabled() throws Exception {
+        assertDumpContains(getDump(), "sLoopbackPermissionEnabledBpfBoolean: true");
     }
 
     @Test
     @IgnoreAfter(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUids_BeforeT()
             throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2063,7 +1709,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreAfter(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUids_partialTrafficUninstalledPermission_BeforeT()
             throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2077,7 +1722,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreAfter(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUids_invalidPermissionIgnored_BeforeT()
             throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2093,7 +1737,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreAfter(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUids_allTrafficUninstalledPermission_BeforeT()
             throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2110,7 +1753,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreAfter(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUids_multipleAppIds_BeforeT() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
         permissionsUids.put(MOCK_USER1.getUid(TEST_APP_ID_1), PERMISSION_INTERNET);
@@ -2132,124 +1774,7 @@ public final class BpfNetMapsTest {
     }
 
     @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetPermissionPropagationDisabled() throws Exception {
-        assertFalse(mPermissionPropagationEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetPermissionPropagationEnabled_uidMigrationDisabled() throws Exception {
-        assertFalse(mPermissionPropagationEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetPermissionPropagationEnabled() throws Exception {
-        assertTrue(mPermissionPropagationEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpPermissionPropagationMapEnabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sPermissionPropagationEnabledMap: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpPermissionPropagationMap_uiMigrationDisabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sPermissionPropagationEnabledMap: false");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpPermissionPropagationMapDisabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sPermissionPropagationEnabledMap: false");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetLocalNetNoteOpsDisabled() throws Exception {
-        assertFalse(mLocalNetNoteOpsEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetLocalNetNoteOpsEnabled_accessLocalNetEnabled() throws Exception {
-        assertTrue(mLocalNetNoteOpsEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetLocalNetNoteOpsEnabled_collectBetaMetricsEnabled() throws Exception {
-        assertTrue(mLocalNetNoteOpsEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testSetLocalNetNoteOpsEnabled() throws Exception {
-        assertTrue(mLocalNetNoteOpsEnabledBpfBoolean.get());
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLocalNetOpsConfigEnabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sLocalNetNoteOpsEnabledBpfBoolean: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = true)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLocalNetOpsConfig_localNetPermissionEnabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sLocalNetNoteOpsEnabledBpfBoolean: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = true)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLocalNetOpsConfig_collectBetaMetricsEnabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sLocalNetNoteOpsEnabledBpfBoolean: true");
-    }
-
-    @Test
-    @FeatureFlag(name = FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED, enabled = false)
-    @FeatureFlag(name = FLAG_COLLECT_BETA_METRICS, enabled = false)
-    @IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    public void testDumpLocalNetOpsConfigDisabled() throws Exception {
-        assertDumpContains(getDump(),
-                "sLocalNetNoteOpsEnabledBpfBoolean: false");
-    }
-
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsGrantPermission() throws Exception {
 
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2269,7 +1794,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsGrantMultiplePermissions() throws Exception {
         final int permission = PERMISSION_BIT_NO_INTERNET
                 | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
@@ -2283,7 +1807,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsRevokeMultiplePermission() throws Exception {
         final int permission = PERMISSION_BIT_NO_INTERNET
                 | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
@@ -2304,7 +1827,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsRevokeOnePermission() throws Exception {
         final int permission = PERMISSION_BIT_NO_INTERNET
                 | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
@@ -2325,7 +1847,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsDuplicatedGrantSilentlyIgnored() throws Exception {
         final int permission = PERMISSION_BIT_NO_INTERNET
                 | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
@@ -2350,7 +1871,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUidsDuplicatedRevokeSilentlyIgnored() throws Exception {
         final int permission = PERMISSION_BIT_NO_INTERNET
                 | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
@@ -2381,7 +1901,42 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
+    public void testSetChunkPermListForUidsDeletesEmptyChunk() throws Exception {
+        final S32 chunkKey = new S32(getChunkId(TEST_UID_1));
+        assertFalse(mUidPermissionChunkMap.containsKey(chunkKey));
+
+        // Grant permission to TEST_UID_1 and TEST_UID_2 (both in the same chunk).
+        final SparseIntArray permissionsUids = new SparseIntArray();
+        permissionsUids.put(TEST_UID_1, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
+        permissionsUids.put(TEST_UID_2, PERMISSION_BIT_NO_INTERNET);
+        mBpfNetMaps.setChunkPermListForUids(permissionsUids);
+
+        // Chunk entry should be present in the map.
+        assertTrue(mUidPermissionChunkMap.containsKey(chunkKey));
+
+        // Revoke permission for TEST_UID_1 only.
+        final SparseIntArray revokeUid1 = new SparseIntArray();
+        revokeUid1.put(TEST_UID_1, PERMISSION_BIT_NONE);
+        mBpfNetMaps.setChunkPermListForUids(revokeUid1);
+
+        // Chunk entry should still exist because TEST_UID_2 still has permissions in the chunk.
+        assertTrue(mUidPermissionChunkMap.containsKey(chunkKey));
+        assertEquals(PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_UID_1));
+        assertEquals(PERMISSION_BIT_NO_INTERNET, mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
+
+        // Revoke permission for TEST_UID_2 so the chunk is completely empty.
+        final SparseIntArray revokeUid2 = new SparseIntArray();
+        revokeUid2.put(TEST_UID_2, PERMISSION_BIT_NONE);
+        mBpfNetMaps.setChunkPermListForUids(revokeUid2);
+
+        // Chunk entry should be deleted from the map since the chunk is now empty.
+        assertFalse(mUidPermissionChunkMap.containsKey(chunkKey));
+        assertEquals(PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_UID_1));
+        assertEquals(PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
     public void testSetPermListForUidsConvertUnintalledPermission() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
         permissionsUids.put(TEST_UID_2, TRAFFIC_PERMISSION_UNINSTALLED);
@@ -2393,7 +1948,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetPermListForUidsConvertUpdateDeviceStatsPermission() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
         permissionsUids.put(TEST_UID_2, TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS);
@@ -2406,33 +1960,43 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    public void testSetPermListForUids_uidMigrationDisabled() throws Exception {
-        final int permission = TRAFFIC_PERMISSION_INTERNET
-                | TRAFFIC_PERMISSION_ACCESS_LOCAL_NETWORK;
+    public void testSetPermListForUidsConvertInternetPermission() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
-        permissionsUids.put(TEST_UID_1, permission);
-        permissionsUids.put(TEST_UID_2, permission);
-        assertThrows(UnsupportedOperationException.class,
-                () -> mBpfNetMaps.setPermListForUids(permissionsUids));
+        permissionsUids.put(TEST_UID_2, TRAFFIC_PERMISSION_INTERNET);
+        mBpfNetMaps.setPermListForUids(permissionsUids);
+
+        assertEquals(
+                PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
     }
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    public void testSetChunkPermListForUids_uidMigrationDisabled() throws Exception {
-        final int permission = PERMISSION_BIT_NO_INTERNET
-                | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
+    public void testSetPermListForUidsConvertInternetAndUpdateDeviceStatsPermission() throws Exception {
+        final int permission =
+                TRAFFIC_PERMISSION_INTERNET | TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS;
         SparseIntArray permissionsUids = new SparseIntArray();
-        permissionsUids.put(TEST_UID_1, permission);
         permissionsUids.put(TEST_UID_2, permission);
-        assertThrows(UnsupportedOperationException.class,
-                () -> mBpfNetMaps.setChunkPermListForUids(permissionsUids));
+        mBpfNetMaps.setPermListForUids(permissionsUids);
+
+        assertEquals(
+                PERMISSION_BIT_UPDATE_DEVICE_STATS,
+                mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
     }
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
+    public void testSetPermListForUidsConvertNonePermission() throws Exception {
+        SparseIntArray permissionsUids = new SparseIntArray();
+        permissionsUids.put(TEST_UID_2, PERMISSION_NONE);
+        mBpfNetMaps.setPermListForUids(permissionsUids);
+
+        assertEquals(
+                PERMISSION_BIT_NO_INTERNET,
+                mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
+    }
+
+    @Test
+    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
     public void testDumpUidPermissionChunkMap() throws Exception {
         int permission = PERMISSION_BIT_NO_INTERNET | PERMISSION_BIT_ACCESS_LOCAL_NETWORK;
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2480,20 +2044,26 @@ public final class BpfNetMapsTest {
     @Test
     public void testSetL4SDisabled() {
         assumeTrue(mBpfNetMaps.isL4sSupported());
-        mBpfNetMaps.setL4sEnabled(false);
-        assertFalse(mBpfNetMaps.isL4sEnabled());
+        mBpfNetMaps.setL4sEnabled(L4S_DEVELOPER_OPTION_DISABLED);
+        assertEquals(L4S_DEVELOPER_OPTION_DISABLED, mBpfNetMaps.getL4sEnabled());
     }
 
     @Test
     public void testSetL4SEnabled() {
         assumeTrue(mBpfNetMaps.isL4sSupported());
-        mBpfNetMaps.setL4sEnabled(true);
-        assertTrue(mBpfNetMaps.isL4sEnabled());
+        mBpfNetMaps.setL4sEnabled(L4S_DEVELOPER_OPTION_ENABLED);
+        assertEquals(L4S_DEVELOPER_OPTION_ENABLED, mBpfNetMaps.getL4sEnabled());
+    }
+
+    @Test
+    public void testSetL4SAutomatic() {
+        assumeTrue(mBpfNetMaps.isL4sSupported());
+        mBpfNetMaps.setL4sEnabled(L4S_DEVELOPER_OPTION_AUTOMATIC);
+        assertEquals(L4S_DEVELOPER_OPTION_AUTOMATIC, mBpfNetMaps.getL4sEnabled());
     }
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testRemoveUserIdFromUidPermissionChunkMap_uidMigrationEnabled() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
         permissionsUids.put(TEST_UID_1, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
@@ -2509,17 +2079,10 @@ public final class BpfNetMapsTest {
             PERMISSION_BIT_NONE, mBpfNetMaps.getChunkPermForUid(TEST_SECONDARY_USER_UID));
     }
 
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    public void testRemoveUserIdFromUidPermissionChunkMap_uidMigrationDisabled() throws Exception {
-        assertThrows(UnsupportedOperationException.class,
-                () -> mBpfNetMaps.removePermissionsForUserId(MOCK_USER_ID2));
-    }
+
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testRemoveAppIdFromUidPermissionChunkMap_uidMigrationEnabled() throws Exception {
         SparseIntArray permissionsUids = new SparseIntArray();
         permissionsUids.put(TEST_UID_1, PERMISSION_BIT_ACCESS_LOCAL_NETWORK);
@@ -2535,17 +2098,10 @@ public final class BpfNetMapsTest {
             mBpfNetMaps.getChunkPermForUid(TEST_UID_2));
     }
 
-    @Test
-    @IgnoreUpTo(Build.VERSION_CODES.S_V2)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = false)
-    public void testRemoveAppIdFromUidPermissionChunkMap_uidMigrationDisabled() throws Exception {
-        assertThrows(UnsupportedOperationException.class,
-                () -> mBpfNetMaps.removePermissionsForAppId(TEST_APP_ID_1));
-    }
+
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUids_GrantsLoopbackPermission() throws Exception {
 
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2564,7 +2120,6 @@ public final class BpfNetMapsTest {
 
     @Test
     @IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
-    @FeatureFlag(name = FLAG_PERMISSION_MAP_UID_MIGRATION, enabled = true)
     public void testSetChunkPermListForUids_GrantsCrossUserProfilePermission() throws Exception {
 
         SparseIntArray permissionsUids = new SparseIntArray();
@@ -2579,5 +2134,21 @@ public final class BpfNetMapsTest {
         assertEquals(
                 PERMISSION_BIT_INTERACT_ACROSS_USERS_OR_PROFILES,
                 mBpfNetMaps.getChunkPermForUid(TEST_UID_1));
+    }
+
+    @Test
+    @FeatureFlag(name = FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED, enabled = true)
+    @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    public void testLoopbackPermissionEnabled() throws Exception {
+        assertTrue(mBpfNetMaps.isLoopbackPermissionEnabled());
+        assertTrue(mLoopbackPermissionEnabledBpfBoolean.get());
+    }
+
+    @Test
+    @FeatureFlag(name = FLAG_FULL_LOOPBACK_PROTECTIONS_ENABLED, enabled = false)
+    @IgnoreUpTo(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    public void testLoopbackPermissionDisabled() throws Exception {
+        assertFalse(mBpfNetMaps.isLoopbackPermissionEnabled());
+        assertFalse(mLoopbackPermissionEnabledBpfBoolean.get());
     }
 }

@@ -20,7 +20,6 @@ import static android.system.OsConstants.IPPROTO_ICMPV6;
 
 import static com.android.net.module.util.IpUtils.icmpv6Checksum;
 import static com.android.net.module.util.NetworkStackConstants.ETHER_SRC_ADDR_OFFSET;
-import static com.android.networkstack.tethering.util.TetheringUtils.getTetheringJniLibraryName;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -79,8 +78,6 @@ public class DadProxyTest {
 
     @BeforeClass
     public static void setupOnce() {
-        System.loadLibrary(getTetheringJniLibraryName());
-
         final Instrumentation inst = InstrumentationRegistry.getInstrumentation();
         final IBinder netdIBinder =
                 (IBinder) inst.getContext().getSystemService(Context.NETD_SERVICE);
@@ -321,5 +318,19 @@ public class DadProxyTest {
         updateSrcMac(ns, mUpstreamParams);
 
         receivePacketAndExpectNotForwarded(ns, mUpstreamPacketReader, out, mTetheredPacketReader);
+    }
+
+    @Test
+    public void testPacketWithIpv4MappedIpv6DestinationDoesNotCrash() throws Exception {
+        ByteBuffer ns = createDadPacket(NeighborPacketForwarder.ICMPV6_NEIGHBOR_SOLICITATION);
+        byte[] v4MappedDst = InetAddresses.parseNumericAddress("::ffff:192.0.2.1").getAddress();
+        ns.position(ETH_HEADER_LEN + 24);
+        ns.put(v4MappedDst);
+        ns.rewind();
+
+        ByteBuffer out = copy(ns);
+        updateSrcMac(ns, mUpstreamParams);
+
+        receivePacketAndExpectNotForwarded(ns, mTetheredPacketReader, out, mUpstreamPacketReader);
     }
 }

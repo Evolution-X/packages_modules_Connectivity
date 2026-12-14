@@ -40,9 +40,7 @@ import android.os.ParcelFileDescriptor.AutoCloseInputStream
 import android.telephony.TelephonyManager
 import android.telephony.TelephonyManager.SIM_STATE_UNKNOWN
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.test.platform.app.InstrumentationRegistry
-import com.android.testutils.com.android.testutils.getTargetModuleVersion
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileReader
@@ -334,13 +332,12 @@ class ConnectivityDiagnosticsCollector : BaseMetricListener() {
             )
             headerObj.put("shellPermissionsUnavailable", true)
         }
+        val wm = ctx.getSystemService(WifiManager::class.java)
         failureHeader = headerObj.apply {
             put("targetModuleVersion", getTargetModuleVersion())
             put("time", DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(ZonedDateTime.now()))
-            put(
-                "wifiEnabled",
-                hasWifi && ctx.getSystemService(WifiManager::class.java).isWifiEnabled
-            )
+            put("wifiEnabled", hasWifi && wm?.isWifiEnabled ?: false)
+            put("noWifiManager", hasWifi && wm == null)
             put("connectedWifiCount", networkCallback.currentWifiNetworks.size)
             put("validatedWifiCount", networkCallback.currentWifiNetworks.filterValues {
                 it.hasCapability(NET_CAPABILITY_VALIDATED)

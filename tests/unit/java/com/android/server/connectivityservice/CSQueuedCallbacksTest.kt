@@ -43,8 +43,12 @@ import android.net.NetworkCapabilities.TRANSPORT_THREAD
 import android.net.NetworkCapabilities.TRANSPORT_WIFI
 import android.net.NetworkPolicyManager.NetworkPolicyCallback
 import android.net.NetworkRequest
+import android.net.ProxyInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Process
+import android.provider.Settings
+import com.android.connectivity.resources.R
 import com.android.server.CALLING_UID_UNMOCKED
 import com.android.server.CSAgentWrapper
 import com.android.server.CSTest
@@ -53,6 +57,7 @@ import com.android.server.HANDLER_TIMEOUT_MS
 import com.android.server.connectivity.ConnectivityFlags.QUEUE_CALLBACKS_FOR_FROZEN_APPS
 import com.android.server.defaultLp
 import com.android.server.defaultNc
+import com.android.server.nc
 import com.android.testutils.DevSdkIgnoreRule
 import com.android.testutils.DevSdkIgnoreRunner
 import com.android.testutils.TestableNetworkCallback
@@ -61,10 +66,12 @@ import com.android.testutils.TestableNetworkCallback.Event.CapabilitiesChanged
 import com.android.testutils.TestableNetworkCallback.Event.LinkPropertiesChanged
 import com.android.testutils.TestableNetworkCallback.Event.LocalInfoChanged
 import com.android.testutils.TestableNetworkCallback.Event.Lost
+import com.android.testutils.TestableNetworkCallback.Event.ProxyChanged
 import com.android.testutils.TestableNetworkCallback.Event.Resumed
 import com.android.testutils.TestableNetworkCallback.Event.Suspended
 import com.android.testutils.visibleOnHandlerThread
 import com.android.testutils.waitForIdleSerialExecutor
+import com.android.tethering.flags.Flags.FLAG_ENABLE_MULTI_PROXY_SYSTEM
 import java.util.Collections
 import kotlin.test.fail
 import org.junit.Before
@@ -133,7 +140,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testFrozenWhileNetworkConnects_UpdatesAreReceived() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -180,7 +187,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testFrozenWhileNetworkConnects_SuspendedUnsuspendedWhileFrozen() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -212,7 +219,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testFrozenWhileNetworkConnects_UnsuspendedWhileFrozen_GetResumedCallbackWhenUnfrozen() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -233,7 +240,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testFrozenWhileNetworkConnects_BlockedUnblockedWhileFrozen_SingleCallbackIfFrozen() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -257,7 +264,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testFrozenWhileNetworkConnects_BlockedWhileFrozen_GetLastBlockedCallbackOnlyIfFrozen() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -280,7 +287,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testNetworkCallback_NetworkToggledWhileFrozen_NotSeen() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -300,7 +307,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testNetworkCallback_NetworkAppearedWhileFrozen_ReceiveLatestInfoInOnAvailable() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb)
         }
@@ -338,7 +345,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
     @Test
     @DevSdkIgnoreRule.IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     fun testNetworkCallback_LocalNetworkAppearedWhileFrozen_ReceiveLatestInfoInOnAvailable() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerNetworkCallback(
                 NetworkRequest.Builder().addCapability(NET_CAPABILITY_LOCAL_NETWORK).build(),
@@ -389,7 +396,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testNetworkRequest_NetworkSwitchesWhileFrozen_ReceiveLastNetworkUpdatesOnly() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.requestNetwork(NetworkRequest.Builder().build(), cb)
         }
@@ -414,7 +421,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     @Test
     fun testNetworkRequest_NetworkSwitchesBackWhileFrozen_ReceiveNoAvailableCallback() {
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.requestNetwork(NetworkRequest.Builder().build(), cb)
         }
@@ -454,7 +461,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
         val cellAgent = Agent(TRANSPORT_CELLULAR, baseNc = makeInternetNc()).apply { connect() }
         waitForIdle()
 
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerDefaultNetworkCallback(cb)
         }
@@ -494,7 +501,7 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
         val cellAgent = Agent(TRANSPORT_CELLULAR, baseNc = makeInternetNc()).apply { connect() }
         waitForIdle()
 
-        val cb = TestableNetworkCallback(logTag = TAG)
+        val cb = TestableNetworkCallback()
         withCallingUid(TEST_UID) {
             cm.registerDefaultNetworkCallback(cb)
         }
@@ -525,6 +532,107 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
             cb.expect<BlockedStatus> { !it.blocked }
         }
         cb.assertNoCallback(timeoutMs = 0L)
+    }
+
+    @Test
+    @CSTest.FeatureFlags([CSTest.Flag(FLAG_ENABLE_MULTI_PROXY_SYSTEM, true)])
+    @CSTest.ConfigProperty(
+        bools = [CSTest.BoolConfig(R.bool.config_enable_multi_proxy_system, true)]
+    )
+    fun testOnProxyChanged_FrozenLatestWins() {
+        val proxyCallback = TestableNetworkCallback()
+        // Register proxy callback for TEST_UID
+        withCallingUid(TEST_UID) {
+            cm.registerProxyCallbackForTest(proxyCallback, csHandler)
+        }
+
+        val proxy1 = ProxyInfo.buildDirectProxy("proxy1.com", 8080)
+        val proxy2 = ProxyInfo.buildDirectProxy("proxy2.com", 8080)
+        val proxy3 = ProxyInfo.buildDirectProxy("proxy3.com", 8080)
+
+        // Connect Cellular first. It becomes the default.
+        val cellLp = LinkProperties().apply { httpProxy = proxy1 }
+        // File a specific request for cell to keep it connected even when WiFi is default.
+        // This allows testing that proxy updates for a non-default network are suppressed
+        // correctly while the app is frozen.
+        val cellRequest = NetworkRequest.Builder().addTransportType(TRANSPORT_CELLULAR).build()
+        cm.requestNetwork(cellRequest, TestableNetworkCallback())
+        val cellAgent = Agent(nc = nc(TRANSPORT_CELLULAR, NET_CAPABILITY_INTERNET), lp = cellLp)
+        cellAgent.connect()
+
+        proxyCallback.expect<ProxyChanged>(cellAgent) { it.proxyInfo == proxy1 }
+
+        // Freeze the app
+        maybeSetUidsFrozen(true, TEST_UID)
+
+        // Change proxy on Cell to proxy2.
+        cellLp.httpProxy = proxy2
+        cellAgent.sendLinkProperties(cellLp)
+
+        // Now connect WiFi. It will become the new default.
+        val wifiLp = LinkProperties().apply { httpProxy = proxy3 }
+        val wifiRequest = NetworkRequest.Builder().addTransportType(TRANSPORT_WIFI).build()
+        cm.requestNetwork(wifiRequest, TestableNetworkCallback())
+        val wifiAgent = Agent(nc = nc(TRANSPORT_WIFI, NET_CAPABILITY_INTERNET), lp = wifiLp)
+        wifiAgent.connect()
+
+        // Unfreeze the app
+        maybeSetUidsFrozen(false, TEST_UID)
+
+        if (expectAllCallbacks) {
+            proxyCallback.expect<ProxyChanged>(cellAgent) { it.proxyInfo == proxy2 }
+            proxyCallback.expect<ProxyChanged>(wifiAgent) { it.proxyInfo == proxy3 }
+        } else {
+            // Only proxy3 should be delivered because it's the proxy of the latest
+            // default network for the whole UID.
+            proxyCallback.expect<ProxyChanged>(wifiAgent) { it.proxyInfo == proxy3 }
+        }
+
+        // There should be no other updates delivered.
+        proxyCallback.assertNoCallback()
+
+        wifiAgent.disconnect()
+        cellAgent.disconnect()
+        cm.unregisterNetworkCallback(proxyCallback)
+    }
+
+    private fun doTestTransientNetworkDuringFreeze(isRequest: Boolean) {
+        val cb = TestableNetworkCallback()
+        withCallingUid(TEST_UID) {
+            val req = NetworkRequest.Builder().build()
+            if (isRequest) {
+                cm.requestNetwork(req, cb)
+            } else {
+                cm.registerNetworkCallback(req, cb)
+            }
+        }
+        val cellAgent = Agent(TRANSPORT_CELLULAR).apply { connect() }
+        cb.expectAvailableCallbacks(cellAgent.network, validated = false)
+
+        maybeSetUidsFrozen(true, TEST_UID)
+        cellAgent.disconnect()
+        val wifiAgent = Agent(TRANSPORT_WIFI).apply { connect() }
+        wifiAgent.disconnect()
+        maybeSetUidsFrozen(false, TEST_UID)
+
+        if (expectAllCallbacks) {
+            cb.expect<Lost>(cellAgent)
+            cb.expectAvailableCallbacks(wifiAgent.network, validated = false)
+            cb.expect<Lost>(wifiAgent)
+        } else {
+            cb.expect<Lost>(cellAgent)
+        }
+        cb.assertNoCallback(timeoutMs = 0L)
+    }
+
+    @Test
+    fun testNetworkRequest_TransientNetworkDuringFreeze_GetsOnLostForOriginal() {
+        doTestTransientNetworkDuringFreeze(isRequest = true)
+    }
+
+    @Test
+    fun testNetworkCallback_TransientNetworkDuringFreeze_GetsOnLostForOriginal() {
+        doTestTransientNetworkDuringFreeze(isRequest = false)
     }
 
     private fun setUidsBlockedForDataSaver(blocked: Boolean, vararg uid: Int) {
@@ -592,7 +700,11 @@ class CSQueuedCallbacksTest(freezingBehavior: FreezingBehavior) : CSTest() {
 
     private fun setMobileDataPreferredUids(uids: Set<Int>) {
         ConnectivitySettingsManager.setMobileDataPreferredUids(context, uids)
-        waitForIdle()
+        val uri = Uri.withAppendedPath(
+            Settings.Secure.CONTENT_URI,
+            ConnectivitySettingsManager.MOBILE_DATA_PREFERRED_UIDS
+        )
+        expectSettingsObserved(uri)
     }
 }
 

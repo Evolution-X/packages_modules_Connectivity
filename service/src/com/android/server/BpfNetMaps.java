@@ -25,21 +25,16 @@ import static android.net.BpfNetMapsConstants.DATA_SAVER_ENABLED_KEY;
 import static android.net.BpfNetMapsConstants.DATA_SAVER_ENABLED_MAP_PATH;
 import static android.net.BpfNetMapsConstants.IIF_MATCH;
 import static android.net.BpfNetMapsConstants.INGRESS_DISCARD_MAP_PATH;
+import static android.net.BpfNetMapsConstants.L4S_ENABLED_KEY;
 import static android.net.BpfNetMapsConstants.L4S_ENABLED_MAP_PATH;
 import static android.net.BpfNetMapsConstants.L4S_SOCKOPS_PROGRAM_PATH;
 import static android.net.BpfNetMapsConstants.LOCAL_NET_ACCESS_MAP_PATH;
-import static android.net.BpfNetMapsConstants.LOCAL_NET_BLOCKED_UID_MAP_PATH;
 import static android.net.BpfNetMapsConstants.LOCAL_NET_CACHE_GENERATION_ID_MAP_PATH;
-import static android.net.BpfNetMapsConstants.LOCAL_NET_NOTE_OP_ENABLED_MAP_PATH;
 import static android.net.BpfNetMapsConstants.LOCAL_NET_UID_HOST_ALLOWLIST_MAP_PATH;
 import static android.net.BpfNetMapsConstants.LOCKDOWN_VPN_MATCH;
-import static android.net.BpfNetMapsConstants.LOOPBACK_ACCESS_METRICS_ENABLED_MAP_PATH;
-import static android.net.BpfNetMapsConstants.LOOPBACK_CHECKS_ENABLED_MAP_PATH;
-import static android.net.BpfNetMapsConstants.PERMISSION_PROPAGATION_ENABLED_MAP_PATH;
-import static android.net.BpfNetMapsConstants.UID_MIGRATION_ENABLED_MAP_PATH;
+import static android.net.BpfNetMapsConstants.LOOPBACK_PERMISSION_ENABLED_MAP_PATH;
 import static android.net.BpfNetMapsConstants.UID_OWNER_MAP_PATH;
 import static android.net.BpfNetMapsConstants.UID_PERMISSION_CHUNK_MAP_PATH;
-import static android.net.BpfNetMapsConstants.UID_PERMISSION_MAP_PATH;
 import static android.net.BpfNetMapsConstants.UID_RULES_CONFIGURATION_KEY;
 import static android.net.BpfNetMapsUtils.getMatchByFirewallChain;
 import static android.net.BpfNetMapsUtils.isFirewallAllowList;
@@ -48,6 +43,10 @@ import static android.net.ConnectivityManager.BLOCKED_METERED_REASON_MASK;
 import static android.net.ConnectivityManager.BLOCKED_REASON_NONE;
 import static android.net.ConnectivityManager.FIREWALL_RULE_ALLOW;
 import static android.net.ConnectivityManager.FIREWALL_RULE_DENY;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_AUTOMATIC;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_DISABLED;
+import static android.net.ConnectivitySettingsManager.L4S_DEVELOPER_OPTION_ENABLED;
+import static android.net.ConnectivitySettingsManager.L4sDeveloperOption;
 import static android.permission.flags.Flags.accessLocalNetworkPermissionEnabled;
 import static android.system.OsConstants.EINVAL;
 import static android.system.OsConstants.ENODEV;
@@ -95,6 +94,7 @@ import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISS
 import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISSION_UNINSTALLED;
 import static com.android.server.connectivity.NetworkPermissions.TRAFFIC_PERMISSION_UPDATE_DEVICE_STATS;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.StatsManager;
@@ -123,23 +123,21 @@ import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.utils.BackgroundThread;
 import com.android.modules.utils.build.SdkLevel;
+import com.android.net.module.util.Bool;
 import com.android.net.module.util.BpfBoolean;
 import com.android.net.module.util.BpfDump;
 import com.android.net.module.util.BpfMap;
 import com.android.net.module.util.CollectionUtils;
+import com.android.net.module.util.IBlob;
 import com.android.net.module.util.IBpfMap;
 import com.android.net.module.util.IBpfMap.ThrowingBiConsumer;
-import com.android.net.module.util.SdkUtil;
+import com.android.net.module.util.S32;
+import com.android.net.module.util.S64;
 import com.android.net.module.util.SingleWriterBpfMap;
-import com.android.net.module.util.Struct;
-import com.android.net.module.util.Struct.Bool;
-import com.android.net.module.util.Struct.S32;
-import com.android.net.module.util.Struct.S64;
-import com.android.net.module.util.Struct.U32;
-import com.android.net.module.util.Struct.U8;
+import com.android.net.module.util.U32;
+import com.android.net.module.util.U8;
 import com.android.net.module.util.bpf.CookieTagMapValue;
 import com.android.net.module.util.bpf.IngressDiscardKey;
-import com.android.net.module.util.bpf.IngressDiscardValue;
 import com.android.net.module.util.bpf.LocalNetAccessKey;
 import com.android.net.module.util.bpf.LocalNetUidHostAllowlistKey;
 import com.android.net.module.util.bpf.UidPermissionChunk;
@@ -159,9 +157,8 @@ import java.util.function.Predicate;
 
 /**
  * BpfNetMaps is responsible for providing traffic controller relevant functionality.
- *
- * @hide
  */
+@Hide
 public class BpfNetMaps {
     static {
         if (SdkLevel.isAtLeastT()) {
@@ -200,27 +197,21 @@ public class BpfNetMaps {
     private static IBpfMap<S32, U32> sConfigurationMap = null;
     // BpfMap for UID_OWNER_MAP_PATH. This map is not accessed by others.
     private static IBpfMap<S32, UidOwnerValue> sUidOwnerMap = null;
-    private static IBpfMap<S32, U8> sUidPermissionMap = null;
     private static IBpfMap<S32, UidPermissionChunk> sUidPermissionChunkMap = null;
     private static IBpfMap<S64, CookieTagMapValue> sCookieTagMap = null;
     // TODO: Add BOOL class and replace U8?
     private static IBpfMap<S32, U8> sDataSaverEnabledMap = null;
-    private static BpfBoolean sPermissionPropagationEnabledBpfBoolean = null;
-    private static BpfBoolean sUidMigrationEnabledBpfBoolean = null;
-    private static IBpfMap<IngressDiscardKey, IngressDiscardValue> sIngressDiscardMap = null;
+    private static IBpfMap<IngressDiscardKey, S32> sIngressDiscardMap = null;
 
     @GuardedBy("sLocalNetAccessLock")
     private static IBpfMap<LocalNetAccessKey, Bool> sLocalNetAccessMap = null;
-    private static IBpfMap<U32, Bool> sLocalNetBlockedUidMap = null;
     // The allowlist map is accessed on different threads in ConnectivityService#allowLocalNetAccess
     @GuardedBy("sLocalNetAccessLock")
     private static IBpfMap<LocalNetUidHostAllowlistKey, Bool> sLocalNetUidHostAllowlistMap = null;
     @GuardedBy("sLocalNetAccessLock")
     private static IBpfMap<U32, S64> sLocalNetCacheGenerationIdMap = null;
-    private static BpfBoolean sL4sEnabledMap = null;
-    private static BpfBoolean sLoopbackAccessMetricsEnabledBpfBoolean = null;
-    private static BpfBoolean sLoopbackChecksEnabledBpfBoolean = null;
-    private static BpfBoolean sLocalNetNoteOpsEnabledBpfBoolean = null;
+    private static IBpfMap<S32, U8> sL4sEnabledMap = null;
+    private static BpfBoolean sLoopbackPermissionEnabledBpfBoolean = null;
 
     private static final List<Pair<Integer, String>> PERMISSION_LIST = Arrays.asList(
             Pair.create(TRAFFIC_PERMISSION_INTERNET, "PERMISSION_INTERNET"),
@@ -228,45 +219,20 @@ public class BpfNetMaps {
             Pair.create(TRAFFIC_PERMISSION_ACCESS_LOCAL_NETWORK, "PERMISSION_ACCESS_LOCAL_NETWORK")
     );
     private final InterfaceTracker mInterfaceTracker;
-    private static boolean sPermissionMapUidMigrationEnabled = false;
-    private static boolean sLoopbackAccessMetricsEnabled = false;
-    private static boolean sLoopbackChecksEnabled = false;
-    private static boolean sBetaMetricsEnabled = false;
+    private static boolean sLoopbackPermissionEnabled = false;
     private static boolean sL4sSupported = false;
 
     @GuardedBy("sLocalNetAccessLock")
     private static long sLnpGenerationID = 0L;
 
     /**
-     * Get the cached com.android.tethering.flags.Flags#permissionMapUidMigration() so the flag
-     * value is process stable.
+     * Get the cached android.permission.flags.Flags#fullLoopbackProtectionsEnabled() so the
+     * flag value is process stable. This flag controls full loopback protections that
+     * cover both cross-profile and cross-app communications, and enforce the
+     * USE_LOOPBACK_INTERFACE permission.
      */
-    public boolean isUidMigrationEnabled() {
-        return sPermissionMapUidMigrationEnabled;
-    }
-
-    /**
-     * Get the cached com.android.tethering.flags.Flags#loopbackAccessMetrics() so the flag
-     * value is process stable.
-     */
-    public boolean isLoopbackAccessMetricsEnabled() {
-        return sLoopbackAccessMetricsEnabled;
-    }
-
-    /**
-     * Get the cached android.permission.flags.Flags#useLoopbackInterfacePermissionEnabled() so the
-     * flag value is process stable.
-     */
-    public boolean isLoopbackChecksEnabled() {
-        return sLoopbackChecksEnabled;
-    }
-
-    /**
-     * Get the cached com.android.tethering.flags.Flags#collectBetaMetrics() so the flag
-     * value is process stable.
-     */
-    public boolean isLocalNetMetricsEnabled() {
-        return sBetaMetricsEnabled;
+    public boolean isLoopbackPermissionEnabled() {
+        return sLoopbackPermissionEnabled;
     }
 
     /**
@@ -276,14 +242,11 @@ public class BpfNetMaps {
         return mDeps.isAccessLocalNetworkPermissionEnabled();
     }
 
-    /**
-     * Enable new permission propagation API when uid migration is enabled
-     */
     public boolean isPermissionPropagationEnabled() {
-        return sPermissionMapUidMigrationEnabled && mDeps.isAccessLocalNetworkPermissionEnabled();
+        return SdkLevel.isAtLeastC();
     }
 
-    public static boolean isL4sSupported() {
+    public boolean isL4sSupported() {
         return sL4sSupported;
     }
 
@@ -301,14 +264,6 @@ public class BpfNetMaps {
     @VisibleForTesting
     public static void setUidOwnerMapForTest(IBpfMap<S32, UidOwnerValue> uidOwnerMap) {
         sUidOwnerMap = uidOwnerMap;
-    }
-
-    /**
-     * Set uidPermissionMap for test.
-     */
-    @VisibleForTesting
-    public static void setUidPermissionMapForTest(IBpfMap<S32, U8> uidPermissionMap) {
-        sUidPermissionMap = uidPermissionMap;
     }
 
     /**
@@ -337,49 +292,15 @@ public class BpfNetMaps {
         sDataSaverEnabledMap = dataSaverEnabledMap;
     }
 
-    /**
-     * Set uidMigrationEnabledBpfBoolean for test.
-     */
-    @VisibleForTesting
-    public static void setUidMigrationEnabledBpfBooleanForTest(
-            BpfBoolean uidMigrationEnabledBpfBoolean) {
-        sUidMigrationEnabledBpfBoolean = uidMigrationEnabledBpfBoolean;
-    }
+
 
     /**
-     * Set loopbackAccessMetricsEnabledBpfBoolean for test.
+     * Set loopbackPermissionEnabledBpfBoolean for test.
      */
     @VisibleForTesting
-    public static void setLoopbackAccessMetricsEnabledBpfBooleanForTest(
-            BpfBoolean loopbackAccessMetricsEnabledBpfBoolean) {
-        sLoopbackAccessMetricsEnabledBpfBoolean = loopbackAccessMetricsEnabledBpfBoolean;
-    }
-
-    /**
-     * Set loopbackChecksEnabledBpfBoolean for test.
-     */
-    @VisibleForTesting
-    public static void setLoopbackChecksEnabledBpfBooleanForTest(
-            BpfBoolean loopbackChecksEnabledBpfBoolean) {
-        sLoopbackChecksEnabledBpfBoolean = loopbackChecksEnabledBpfBoolean;
-    }
-
-    /**
-     * Set localNetNoteOpsEnabledBpfBoolean for test.
-     */
-    @VisibleForTesting
-    public static void setLocalNetNoteOpsEnabledBpfBooleanForTest(
-            BpfBoolean localNetNoteOpsEnabledBpfBoolean) {
-        sLocalNetNoteOpsEnabledBpfBoolean = localNetNoteOpsEnabledBpfBoolean;
-    }
-
-    /**
-     * Set permissionPropagationEnabledBpfBoolean for test.
-     */
-    @VisibleForTesting
-    public static void setPermissionPropagationEnabledBpfBooleanForTest(
-            BpfBoolean permissionPropagationEnabledBpfBoolean) {
-        sPermissionPropagationEnabledBpfBoolean = permissionPropagationEnabledBpfBoolean;
+    public static void setLoopbackPermissionEnabledBpfBooleanForTest(
+            BpfBoolean loopbackPermissionEnabledBpfBoolean) {
+        sLoopbackPermissionEnabledBpfBoolean = loopbackPermissionEnabledBpfBoolean;
     }
 
     /**
@@ -387,7 +308,7 @@ public class BpfNetMaps {
      */
     @VisibleForTesting
     public static void setIngressDiscardMapForTest(
-            IBpfMap<IngressDiscardKey, IngressDiscardValue> ingressDiscardMap) {
+            IBpfMap<IngressDiscardKey, S32> ingressDiscardMap) {
         sIngressDiscardMap = ingressDiscardMap;
     }
 
@@ -403,20 +324,11 @@ public class BpfNetMaps {
     }
 
     /**
-     * Set localNetBlockedUidMap for test.
-     */
-    @VisibleForTesting
-    public static void setLocalNetBlockedUidMapForTest(
-            IBpfMap<U32, Bool> localNetBlockedUidMap) {
-        sLocalNetBlockedUidMap = localNetBlockedUidMap;
-    }
-
-    /**
      * Set l4sEnabledMap for test.
      */
     @VisibleForTesting
     public static void setL4sEnabledMapForTest(
-            BpfBoolean l4sEnabledMap) {
+            IBpfMap<S32, U8> l4sEnabledMap) {
         sL4sEnabledMap = l4sEnabledMap;
     }
 
@@ -471,16 +383,6 @@ public class BpfNetMaps {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private static IBpfMap<S32, U8> getUidPermissionMap() {
-        try {
-            return SingleWriterBpfMap.getSingleton(
-                    UID_PERMISSION_MAP_PATH, S32.class, U8.class);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open uid permission map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private static IBpfMap<S32, UidPermissionChunk> getUidPermissionChunkMap() {
         try {
             return SingleWriterBpfMap.getSingleton(
@@ -512,22 +414,12 @@ public class BpfNetMaps {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private static IBpfMap<IngressDiscardKey, IngressDiscardValue> getIngressDiscardMap() {
+    private static IBpfMap<IngressDiscardKey, S32> getIngressDiscardMap() {
         try {
             return SingleWriterBpfMap.getSingleton(INGRESS_DISCARD_MAP_PATH,
-                    IngressDiscardKey.class, IngressDiscardValue.class);
+                    IngressDiscardKey.class, S32.class);
         } catch (ErrnoException e) {
             throw new IllegalStateException("Cannot open ingress discard map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
-    private static IBpfMap<U32, Bool> getLocalNetBlockedUidMap() {
-        try {
-            return SingleWriterBpfMap.getSingleton(LOCAL_NET_BLOCKED_UID_MAP_PATH,
-                    U32.class, Bool.class);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open local_net_blocked_uid map", e);
         }
     }
 
@@ -551,53 +443,16 @@ public class BpfNetMaps {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private static BpfBoolean getUidMigrationEnabledBpfBoolean() {
+    @RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+    private static BpfBoolean getLoopbackPermissionEnabledBpfBoolean() {
         try {
-            return new BpfBoolean(UID_MIGRATION_ENABLED_MAP_PATH, true);
+            return new BpfBoolean(LOOPBACK_PERMISSION_ENABLED_MAP_PATH, true);
         } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open uid migration enabled map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private static BpfBoolean getLoopbackAccessMetricsEnabledBpfBoolean() {
-        try {
-            return new BpfBoolean(LOOPBACK_ACCESS_METRICS_ENABLED_MAP_PATH, true);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open loopback access metrics enabled map", e);
+            throw new IllegalStateException("Cannot open loopback permission enabled map", e);
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private static BpfBoolean getLoopbackChecksEnabledBpfBoolean() {
-        try {
-            return new BpfBoolean(LOOPBACK_CHECKS_ENABLED_MAP_PATH, true);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open loopback checks enabled map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private static BpfBoolean getPermissionPropagationEnabledBpfBoolean() {
-        try {
-            return new BpfBoolean(
-                    PERMISSION_PROPAGATION_ENABLED_MAP_PATH, true);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open permission propagation enabled map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private static BpfBoolean getLocalNetNoteOpsEnabledBpfBoolean() {
-        try {
-            return new BpfBoolean(LOCAL_NET_NOTE_OP_ENABLED_MAP_PATH, true);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Cannot open LNP note op enabled map", e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     private static IBpfMap<LocalNetAccessKey, Bool> getLocalNetAccessMap() {
         try {
             return SingleWriterBpfMap.getSingleton(LOCAL_NET_ACCESS_MAP_PATH,
@@ -607,9 +462,10 @@ public class BpfNetMaps {
         }
     }
 
-    private static BpfBoolean getL4sEnabledMap() {
+    private static IBpfMap<S32, U8> getL4sEnabledMap() {
         try {
-            return new BpfBoolean(L4S_ENABLED_MAP_PATH, true /* exclusive */);
+            return SingleWriterBpfMap.getSingleton(
+                    L4S_ENABLED_MAP_PATH, S32.class, U8.class);
         } catch (ErrnoException e) {
             throw new IllegalStateException("Cannot open l4s_accecn_ map", e);
         }
@@ -640,10 +496,6 @@ public class BpfNetMaps {
             sUidOwnerMap.clear();
         } catch (ErrnoException e) {
             throw new IllegalStateException("Failed to initialize uid owner map", e);
-        }
-
-        if (sUidPermissionMap == null) {
-            sUidPermissionMap = getUidPermissionMap();
         }
 
         if (sCookieTagMap == null) {
@@ -680,16 +532,6 @@ public class BpfNetMaps {
                 }
             }
 
-            if (sLocalNetBlockedUidMap == null) {
-                sLocalNetBlockedUidMap = getLocalNetBlockedUidMap();
-            }
-            try {
-                sLocalNetBlockedUidMap.clear();
-            } catch (ErrnoException e) {
-                throw new IllegalStateException("Failed to initialize local_net_blocked_uid map",
-                        e);
-            }
-
             synchronized (sLocalNetAccessLock) {
                 if (sLocalNetUidHostAllowlistMap == null) {
                     sLocalNetUidHostAllowlistMap = getLocalNetUidHostAllowlistMap();
@@ -724,55 +566,16 @@ public class BpfNetMaps {
             }
         }
 
-        if (isL4sSupported()) {
+        if (sL4sSupported) {
             if (sL4sEnabledMap == null) {
                 sL4sEnabledMap = getL4sEnabledMap();
             }
             try {
-                sL4sEnabledMap.clear();
+                sL4sEnabledMap.updateEntry(L4S_ENABLED_KEY,
+                        new U8((short) L4S_DEVELOPER_OPTION_DISABLED));
             } catch (ErrnoException e) {
                 throw new IllegalStateException("Failed to initialize l4s_accecn_status map",
                     e);
-            }
-        }
-
-        if (sUidMigrationEnabledBpfBoolean == null) {
-            sUidMigrationEnabledBpfBoolean = getUidMigrationEnabledBpfBoolean();
-        }
-
-        try {
-            sUidMigrationEnabledBpfBoolean.set(sPermissionMapUidMigrationEnabled);
-        } catch (ErrnoException e) {
-            throw new IllegalStateException("Failed to set uid migration enabled map", e);
-        }
-
-        // Local network permission will be supported from Android C+, update this when
-        // isAtLeastC() is available.
-        if (SdkLevel.isAtLeastB()) {
-            if (sPermissionPropagationEnabledBpfBoolean == null) {
-                sPermissionPropagationEnabledBpfBoolean =
-                        getPermissionPropagationEnabledBpfBoolean();
-            }
-            try {
-                // Enable new permission propagation API when uid migration is enabled
-                sPermissionPropagationEnabledBpfBoolean.set(
-                    sPermissionMapUidMigrationEnabled
-                            && deps.isAccessLocalNetworkPermissionEnabled());
-            } catch (ErrnoException e) {
-                throw new IllegalStateException("Failed to set permission propagation enabled map",
-                        e);
-            }
-
-            if (sLocalNetNoteOpsEnabledBpfBoolean == null) {
-                sLocalNetNoteOpsEnabledBpfBoolean = getLocalNetNoteOpsEnabledBpfBoolean();
-            }
-            try {
-                // We collect access events if we are enforcing local network permissions or if we
-                // are collecting beta metrics
-                sLocalNetNoteOpsEnabledBpfBoolean.set(
-                        deps.isAccessLocalNetworkPermissionEnabled() || sBetaMetricsEnabled);
-            } catch (ErrnoException e) {
-                throw new IllegalStateException("Failed to set LNP note ops enabled map", e);
             }
         }
 
@@ -785,28 +588,16 @@ public class BpfNetMaps {
             throw new IllegalStateException("Cannot clear uid permission chunk map", e);
         }
 
-        if (SdkUtil.isAtLeast25Q4()) {
-            if (sLoopbackAccessMetricsEnabledBpfBoolean == null) {
-                sLoopbackAccessMetricsEnabledBpfBoolean =
-                        getLoopbackAccessMetricsEnabledBpfBoolean();
+        if (SdkLevel.isAtLeastC()) {
+            if (sLoopbackPermissionEnabledBpfBoolean == null) {
+                sLoopbackPermissionEnabledBpfBoolean =
+                        getLoopbackPermissionEnabledBpfBoolean();
             }
             try {
-                sLoopbackAccessMetricsEnabledBpfBoolean.set(sLoopbackAccessMetricsEnabled);
-            } catch (ErrnoException e) {
-                throw new IllegalStateException("Failed to set loopback access metrics enabled map",
-                        e);
-            }
-        }
-
-        if (SdkLevel.isAtLeastB()) {
-            if (sLoopbackChecksEnabledBpfBoolean == null) {
-                sLoopbackChecksEnabledBpfBoolean = getLoopbackChecksEnabledBpfBoolean();
-            }
-            try {
-                sLoopbackChecksEnabledBpfBoolean.set(sLoopbackChecksEnabled);
+                sLoopbackPermissionEnabledBpfBoolean.set(sLoopbackPermissionEnabled);
             } catch (ErrnoException e) {
                 throw new IllegalStateException(
-                        "Failed to set cross profile loopback checks enabled map", e);
+                        "Failed to set loopback permission enabled map", e);
             }
         }
     }
@@ -818,10 +609,7 @@ public class BpfNetMaps {
     private static synchronized void ensureInitialized(final Context context,
             final Dependencies deps) {
         if (sInitialized) return;
-        sPermissionMapUidMigrationEnabled = deps.isPermissionMapUidMigrationEnabled();
-        sLoopbackAccessMetricsEnabled = deps.isLoopbackAccessMetricsEnabled();
-        sLoopbackChecksEnabled = deps.isLoopbackChecksEnabled();
-        sBetaMetricsEnabled = deps.isBetaMetricsEnabled();
+        sLoopbackPermissionEnabled = deps.isLoopbackPermissionEnabled();
         if (SdkLevel.isAtLeastT()) {
             sL4sSupported = deps.isL4sProgramLoaded();
             initBpfMaps(deps);
@@ -871,38 +659,15 @@ public class BpfNetMaps {
         }
 
         /**
-         * WARNING: DO NOT CALL THIS METHOD DIRECTLY FROM ANY CODE PATH other than permission
-         * map uid migration. Wrapper around permissionMapUidMigration() so that it can be mocked
-         * in unit test.
+         * Wrapper around fullLoopbackProtectionsEnabled() so that it can be mocked in unit tests.
+         * Intended to be called only once during initialization to ensure the value doesn't
+         * change during runtime.
          *
-         * @see com.android.tethering.flags.Flags#permissionMapUidMigration()
+         * @see android.permission.flags.Flags#fullLoopbackProtectionsEnabled()
          */
-        public boolean isPermissionMapUidMigrationEnabled() {
-            return com.android.tethering.flags.Flags.permissionMapUidMigration();
-        }
-
-        /**
-         * WARNING: DO NOT CALL THIS METHOD DIRECTLY FROM ANY CODE PATH other than loopback access
-         * metrics enabling. Wrapper around loopbackAccessMetrics() so that it can be mocked
-         * in unit test.
-         *
-         * @see com.android.tethering.flags.Flags#loopbackAccessMetrics()
-         */
-        public boolean isLoopbackAccessMetricsEnabled() {
-            return SdkUtil.isAtLeast25Q4()
-                    && com.android.tethering.flags.Flags.loopbackAccessMetrics();
-        }
-
-        /**
-         * WARNING: DO NOT CALL THIS METHOD DIRECTLY FROM ANY CODE PATH other than cross profile
-         * loopback checks enabling. Wrapper around useLoopbackInterfacePermissionEnabled() so that
-         * it can be mocked in unit test.
-         *
-         * @see android.permission.flags.Flags#useLoopbackInterfacePermissionEnabled()
-         */
-        public boolean isLoopbackChecksEnabled() {
-            return SdkLevel.isAtLeastB()
-                    && android.permission.flags.Flags.useLoopbackInterfacePermissionEnabled();
+        public boolean isLoopbackPermissionEnabled() {
+            return SdkLevel.isAtLeastC()
+                    && android.permission.flags.Flags.fullLoopbackProtectionsEnabled();
         }
 
         /**
@@ -916,17 +681,6 @@ public class BpfNetMaps {
             // Local network permission will be supported from Android C+, update this when
             // isAtLeastC() is available.
             return SdkLevel.isAtLeastB() && accessLocalNetworkPermissionEnabled();
-        }
-
-        /**
-         * WARNING: DO NOT CALL THIS METHOD DIRECTLY FROM ANY CODE PATH other than lnp
-         * permission propagation. Wrapper around collectBetaMetrics() so that it can be mocked in
-         * unit tests.
-         *
-         * @see com.android.tethering.flags.Flags#collectBetaMetrics()
-         */
-        public boolean isBetaMetricsEnabled() {
-            return SdkLevel.isAtLeastB() && com.android.tethering.flags.Flags.collectBetaMetrics();
         }
 
         public boolean isL4sProgramLoaded() {
@@ -1000,12 +754,6 @@ public class BpfNetMaps {
     private void throwIfL4sNotSupported() {
         if (!sL4sSupported) {
             throw new UnsupportedOperationException("L4S not supported on this device");
-        }
-    }
-
-    private void throwIfUidMigrationIsDisabled(final String msg) {
-        if (!isUidMigrationEnabled()) {
-            throw new UnsupportedOperationException(msg);
         }
     }
 
@@ -1163,7 +911,7 @@ public class BpfNetMaps {
                 }
             }
         } catch (ErrnoException | ServiceSpecificException e) {
-            Log.e(TAG, "replaceUidChain failed: " + e);
+            Log.e(TAG, "replaceUidChain failed", e);
         }
     }
 
@@ -1308,7 +1056,7 @@ public class BpfNetMaps {
             try {
                 addRule(uid, IIF_MATCH, ifIndex, "addUidInterfaceRules");
             } catch (ServiceSpecificException e) {
-                Log.e(TAG, "addRule failed uid=" + uid + " ifName=" + ifName + ", " + e);
+                Log.e(TAG, "addRule failed uid=" + uid + " ifName=" + ifName, e);
             }
         }
     }
@@ -1334,7 +1082,7 @@ public class BpfNetMaps {
             try {
                 removeRule(uid, IIF_MATCH, "removeUidInterfaceRules");
             } catch (ServiceSpecificException e) {
-                Log.e(TAG, "removeRule failed uid=" + uid + ", " + e);
+                Log.e(TAG, "removeRule failed uid=" + uid, e);
             }
         }
     }
@@ -1417,45 +1165,6 @@ public class BpfNetMaps {
         mNetd.trafficSetNetPermForUids(permissions, appIds);
     }
 
-    /**
-     * Assigns android.permission.INTERNET and/or android.permission.UPDATE_DEVICE_STATS to the uids
-     * specified. Or remove all permissions from the uids.
-     *
-     * @param permissions The permission to grant, it could be either PERMISSION_INTERNET and/or
-     *                    PERMISSION_UPDATE_DEVICE_STATS. If the permission is NO_PERMISSIONS, then
-     *                    revoke all permissions for the uids.
-     * @param uids        uid of users to grant permission
-     * @throws RemoteException when netd has crashed.
-     */
-    public void setNetPermForUids(final int permissions, final int[] uids) throws RemoteException {
-        if (!SdkLevel.isAtLeastT()) {
-            logAndSendNetPermToNetd(permissions, uids);
-            return;
-        }
-
-        // Remove the entry if package is uninstalled or uid has only INTERNET permission.
-        if (permissions == TRAFFIC_PERMISSION_UNINSTALLED
-                || permissions == TRAFFIC_PERMISSION_INTERNET) {
-            for (final int uid : uids) {
-                try {
-                    sUidPermissionMap.deleteEntry(new S32(uid));
-                } catch (ErrnoException e) {
-                    Log.e(TAG, "Failed to remove uid " + uid + " from permission map: " + e);
-                }
-            }
-            return;
-        }
-
-        for (final int uid : uids) {
-            try {
-                sUidPermissionMap.updateEntry(new S32(uid), new U8((short) permissions));
-            } catch (ErrnoException e) {
-                Log.e(TAG, "Failed to set permission "
-                        + permissions + " to uid " + uid + ": " + e);
-            }
-        }
-    }
-
     private void setPermListForUidsToNetd(
         final SparseIntArray permissionsUids
     ) throws RemoteException {
@@ -1508,10 +1217,6 @@ public class BpfNetMaps {
      * @throws RemoteException when netd has crashed.
      */
     public void setPermListForUids(final SparseIntArray permissionsUids) throws RemoteException {
-        throwIfUidMigrationIsDisabled(
-            "setPermListForUids is not available when flag permission_map_uid_migration" +
-            " is disabled");
-
         if (!SdkLevel.isAtLeastT()) {
             setPermListForUidsToNetd(permissionsUids);
             return;
@@ -1544,10 +1249,6 @@ public class BpfNetMaps {
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void setChunkPermListForUids(final SparseIntArray permissionsUids) {
-        throwIfUidMigrationIsDisabled(
-            "setChunkPermListForUids is not available when flag permission_map_uid_migration" +
-            " is disabled");
-
         // group UIDs by chunkId
         final ArrayMap<Integer, ArraySet<Integer>> uidsByChunkId = groupPermissionsIdsBy(
             permissionsUids,
@@ -1680,14 +1381,11 @@ public class BpfNetMaps {
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void removePermissionsForAppId(int appId) {
-        throwIfUidMigrationIsDisabled(
-            "removePermissionsForAppId is not available when flag permission_map_uid_migration" +
-            " is disabled");
         try {
             removePermissionsIf(uid -> uid % AID_USER_OFFSET == appId);
         } catch (RemoteException | ErrnoException e) {
             Log.e(TAG, "Failed to remove permission for App Id "
-                    + appId + ": " + e);
+                    + appId, e);
         }
     }
 
@@ -1703,14 +1401,11 @@ public class BpfNetMaps {
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void removePermissionsForUserId(int userId) {
-        throwIfUidMigrationIsDisabled(
-            "removePermissionsForUserId is not available when flag permission_map_uid_migration" +
-            " is disabled");
         try {
             removePermissionsIf(uid -> uid / AID_USER_OFFSET == userId);
         } catch (RemoteException | ErrnoException e) {
             Log.e(TAG, "Failed to remove permission for User Id "
-                    + userId + ": " + e);
+                    + userId, e);
         }
     }
 
@@ -1757,7 +1452,7 @@ public class BpfNetMaps {
      * @param remotePort src/dst port for ingress/egress
      * @param isAllowed is the local network call allowed or blocked.
      */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     public void addLocalNetAccess(final int lpmBitlen, @Nullable final String iface,
             final InetAddress address, final int protocol, final int remotePort,
             final boolean isAllowed) {
@@ -1794,7 +1489,7 @@ public class BpfNetMaps {
      * @param protocol required for longest match in special cases
      * @param remotePort src/dst port for ingress/egress
      */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     public void removeLocalNetAccess(final int lpmBitlen, @Nullable final String iface,
             final InetAddress address, final int protocol, final int remotePort) {
         throwIfPre25Q2("removeLocalNetAccess is not available on pre-B devices");
@@ -1834,7 +1529,7 @@ public class BpfNetMaps {
      * @return false if the configuration is disallowed, true if the configuration is absent i.e. it
      * is not local network or if configuration is allowed like local dns servers.
      */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     public boolean getLocalNetAccess(final int lpmBitlen, @Nullable final String iface,
             final InetAddress address, final int protocol, final int remotePort) {
         throwIfPre25Q2("getLocalNetAccess is not available on pre-B devices");
@@ -1859,7 +1554,7 @@ public class BpfNetMaps {
             return value == null || value.val;
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to find local network access configuration for "
-                    + "localNetAccessKey : " + localNetAccessKey);
+                    + "localNetAccessKey : " + localNetAccessKey, e);
         }
         return true;
     }
@@ -1867,13 +1562,18 @@ public class BpfNetMaps {
     /**
      * Set the L4S enabled status.
      *
-     * @param enabled The new status for L4S. Must be true or false.
+     * @param enabled The new status for L4S. Must be one of the
+     *                {@code ConnectivitySettingsManager#L4S_DEVELOPER_OPTION_*} constants.
      */
-    public void setL4sEnabled(boolean enabled) {
+    public void setL4sEnabled(@L4sDeveloperOption int enabled) {
         throwIfL4sNotSupported();
 
+        if (enabled < L4S_DEVELOPER_OPTION_DISABLED || enabled > L4S_DEVELOPER_OPTION_AUTOMATIC) {
+            throw new IllegalArgumentException("Invalid L4S status: " + enabled);
+        }
+
         try {
-            sL4sEnabledMap.set(enabled);
+            sL4sEnabledMap.updateEntry(L4S_ENABLED_KEY, new U8((short) enabled));
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to set L4S enabled: " + enabled, e);
         }
@@ -1884,60 +1584,16 @@ public class BpfNetMaps {
      *
      * @return The current L4S enabled status.
      */
-    public boolean isL4sEnabled() {
+    public int getL4sEnabled() {
         throwIfL4sNotSupported();
 
         try {
-            return sL4sEnabledMap.get();
+            final U8 config = sL4sEnabledMap.getValue(L4S_ENABLED_KEY);
+            return config != null ? config.val : L4S_DEVELOPER_OPTION_DISABLED;
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to get L4S enabled", e);
         }
-        return false;
-    }
-
-    /**
-     * Add uid to local_net_blocked_uid map.
-     * @param uid application uid that needs to block local network calls.
-     */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
-    public void addUidToLocalNetBlockMap(final int uid) {
-        throwIfPre25Q2("addUidToLocalNetBlockMap is not available on pre-B devices");
-        try {
-            sLocalNetBlockedUidMap.updateEntry(new U32(uid), new Bool(true));
-        } catch (ErrnoException e) {
-            Log.e(TAG, "Failed to add local network blocked for uid : " + uid);
-        }
-    }
-
-    /**
-     * True if local network calls are blocked for application.
-     * @param uid application uid that needs check if local network calls are blocked.
-     */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
-    public boolean isUidBlockedFromUsingLocalNetwork(final int uid) {
-        throwIfPre25Q2("isUidBlockedFromUsingLocalNetwork is not available on pre-B devices");
-        try {
-            final Bool value = sLocalNetBlockedUidMap.getValue(new U32(uid));
-            return value == null ? false : value.val;
-        } catch (ErrnoException e) {
-            Log.e(TAG, "Failed to find uid(" + uid
-                    + ") is present in local network blocked map");
-        }
-        return false;
-    }
-
-    /**
-     * Remove uid from local_net_blocked_uid map(if present).
-     * @param uid application uid that needs check if local network calls are blocked.
-     */
-    @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
-    public void removeUidFromLocalNetBlockMap(final int uid) {
-        throwIfPre25Q2("removeUidFromLocalNetBlockMap is not available on pre-B devices");
-        try {
-            sLocalNetBlockedUidMap.deleteEntry(new U32(uid));
-        } catch (ErrnoException e) {
-            Log.e(TAG, "Failed to remove uid(" + uid + ") from local network blocked map");
-        }
+        return L4S_DEVELOPER_OPTION_DISABLED;
     }
 
     /**
@@ -1983,7 +1639,7 @@ public class BpfNetMaps {
             }
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to remove local network access for uid: " + uid + " on ifIndex: "
-                    + ifIndex);
+                    + ifIndex, e);
         }
     }
 
@@ -2015,7 +1671,11 @@ public class BpfNetMaps {
                 sLocalNetUidHostAllowlistMap.forEach((key, value) -> {
                     if (key.ifIndex == ifIndex) {
                         try {
-                            sLocalNetUidHostAllowlistMap.deleteEntry(key);
+                            // Errorprone can't tell that the lock is already held.
+                            // https://errorprone.info/bugpattern/GuardedBy#limitations
+                            synchronized (sLocalNetAccessLock) {
+                                sLocalNetUidHostAllowlistMap.deleteEntry(key);
+                            }
                         } catch (ErrnoException e) {
                             Log.wtf(TAG, "Failed removing local net allowlist entries for ifIndex "
                                     + ifIndex, e);
@@ -2024,36 +1684,22 @@ public class BpfNetMaps {
                 });
                 incrementLnpGenerationId(false);
             } catch (ErrnoException e) {
-                Log.wtf("Failed to iterate over sLocalNetUidHostAllowlistMap", e);
+                Log.wtf(TAG, "Failed to iterate over sLocalNetUidHostAllowlistMap", e);
             }
         }
     }
 
     /**
      * Get granted permissions for specified uid. If uid is not in the map, this method returns
-     * {@link android.net.INetd.PERMISSION_INTERNET} since this is a default permission.
-     * See {@link #setNetPermForUids}
+     * {@link android.net.INetd#PERMISSION_INTERNET} since this is a default permission.
      *
      * @param uid target uid
      * @return    granted permissions.
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public int getNetPermForUid(final int uid) {
-        if (isUidMigrationEnabled()) {
-            final int chunkPermissions = getChunkPermForUid(uid);
-            return convertToTrafficPermission(chunkPermissions);
-        }
-
-        final int appId = UserHandle.getAppId(uid);
-        try {
-            // Key of uid permission map is appId
-            // TODO: Rename map name
-            final U8 permissions = sUidPermissionMap.getValue(new S32(appId));
-            return permissions != null ? permissions.val : TRAFFIC_PERMISSION_INTERNET;
-        } catch (ErrnoException e) {
-            Log.wtf(TAG, "Failed to get permission for uid: " + uid);
-            return TRAFFIC_PERMISSION_INTERNET;
-        }
+        final int chunkPermissions = getChunkPermForUid(uid);
+        return convertToTrafficPermission(chunkPermissions);
     }
 
     /**
@@ -2065,9 +1711,6 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     @VisibleForTesting
     public int getChunkPermForUid(final int uid) {
-        throwIfUidMigrationIsDisabled(
-            "getChunkPermForUid is not available when flag" +
-            " permission_map_uid_migration is disabled");
         try {
             UidPermissionChunk uidPermissionChunk = sUidPermissionChunkMap.getValue(
                 new S32(getChunkId(uid)));
@@ -2079,7 +1722,7 @@ public class BpfNetMaps {
                 (chunk[getIndex(uid)] >> getShift(uid)) & UID_PERMISSION_MASK);
         }
         catch (ErrnoException e) {
-            Log.wtf(TAG, "Failed to get chunk permission for uid: " + uid);
+            Log.wtf(TAG, "Failed to get chunk permission for uid: " + uid, e);
             return PERMISSION_BIT_NONE;
         }
     }
@@ -2122,10 +1765,10 @@ public class BpfNetMaps {
         }
         try {
             sIngressDiscardMap.updateEntry(new IngressDiscardKey(address),
-                    new IngressDiscardValue(ifIndex, ifIndex));
+                    new S32(ifIndex));
         } catch (ErrnoException e) {
             Log.e(TAG, "Failed to set ingress discard rule for " + address + "("
-                    + iface + "), " + e);
+                    + iface + ")", e);
         }
     }
 
@@ -2140,7 +1783,7 @@ public class BpfNetMaps {
         try {
             sIngressDiscardMap.deleteEntry(new IngressDiscardKey(address));
         } catch (ErrnoException e) {
-            Log.e(TAG, "Failed to remove ingress discard rule for " + address + ", " + e);
+            Log.e(TAG, "Failed to remove ingress discard rule for " + address, e);
         }
     }
 
@@ -2197,7 +1840,7 @@ public class BpfNetMaps {
                 BackgroundThread.getExecutor(), this::pullBpfMapInfoAtom);
     }
 
-    private <K extends Struct, V extends Struct> int getMapSize(IBpfMap<K, V> map)
+    private <K extends IBlob, V extends IBlob> int getMapSize(IBpfMap<K, V> map)
             throws ErrnoException {
         // forEach could restart iteration from the beginning if there is a concurrent entry
         // deletion. netd and skDestroyListener could delete CookieTagMap entry concurrently.
@@ -2225,10 +1868,9 @@ public class BpfNetMaps {
 
         try {
             data.add(mDeps.buildStatsEvent(getMapSize(sCookieTagMap), getMapSize(sUidOwnerMap),
-                    isUidMigrationEnabled()
-                            ? getAppidPermissionCount() : getMapSize(sUidPermissionMap)));
+                    getAppidPermissionCount()));
         } catch (ErrnoException e) {
-            Log.e(TAG, "Failed to pull NETWORK_BPF_MAP_INFO atom: " + e);
+            Log.e(TAG, "Failed to pull NETWORK_BPF_MAP_INFO atom", e);
             return StatsManager.PULL_SKIP;
         }
         return StatsManager.PULL_SUCCESS;
@@ -2331,7 +1973,7 @@ public class BpfNetMaps {
             sLocalNetCacheGenerationIdMap.updateEntry(GENERATION_ID_KEY,
                     new S64(++sLnpGenerationID));
         } catch (ErrnoException e) {
-            Log.wtf("Failed to increment LNP generation ID to: " + sLnpGenerationID, e);
+            Log.wtf(TAG, "Failed to increment LNP generation ID to: " + sLnpGenerationID, e);
         }
     }
 
@@ -2376,59 +2018,26 @@ public class BpfNetMaps {
         mDeps.writeStats(eventType, 1);
     }
 
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private void dumpPermissionPropagationConfig(final IndentingPrintWriter pw) {
+    @RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+    private void dumpLoopbackPermissionEnabledConfig(final IndentingPrintWriter pw) {
         try {
-            final boolean enabled = sPermissionPropagationEnabledBpfBoolean.get();
-            pw.println("sPermissionPropagationEnabledMap: " + enabled);
+            final boolean enabled = sLoopbackPermissionEnabledBpfBoolean.get();
+            pw.println("sLoopbackPermissionEnabledBpfBoolean: " + enabled);
         } catch (ErrnoException e) {
-            pw.println("Failed to read permission propagation configuration: " + e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private void dumpUidMigrationConfig(final IndentingPrintWriter pw) {
-        try {
-            final boolean enabled = sUidMigrationEnabledBpfBoolean.get();
-            pw.println("sUidMigrationEnabledBpfBoolean: " + enabled);
-        } catch (ErrnoException e) {
-            pw.println("Failed to read uid migration enabled map: " + e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private void dumpLocalNetNoteOpsConfig(final IndentingPrintWriter pw) {
-        try {
-            final boolean enabled = sLocalNetNoteOpsEnabledBpfBoolean.get();
-            pw.println("sLocalNetNoteOpsEnabledBpfBoolean: " + enabled);
-        } catch (ErrnoException e) {
-            pw.println("Failed to read LNP note ops enabled map: " + e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private void dumpLoopbackAccessMetricsConfig(final IndentingPrintWriter pw) {
-        try {
-            final boolean enabled = sLoopbackAccessMetricsEnabledBpfBoolean.get();
-            pw.println("sLoopbackAccessMetricsEnabledBpfBoolean: " + enabled);
-        } catch (ErrnoException e) {
-            pw.println("Failed to read loopback access metrics enabled map: " + e);
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private void dumpLoopbackChecksConfig(final IndentingPrintWriter pw) {
-        try {
-            final boolean enabled = sLoopbackChecksEnabledBpfBoolean.get();
-            pw.println("sLoopbackChecksEnabledBpfBoolean: " + enabled);
-        } catch (ErrnoException e) {
-            pw.println("Failed to read loopback checks enabled map: " + e);
+            pw.println("Failed to read loopback permission enabled map: " + e);
         }
     }
 
     private void dumpL4sEnabledConfig(final IndentingPrintWriter pw) {
         try {
-            pw.println("sL4sEnabledMap: " + sL4sEnabledMap.get());
+            final short config = sL4sEnabledMap.getValue(L4S_ENABLED_KEY).val;
+            final String configStr = switch (config) {
+                case L4S_DEVELOPER_OPTION_DISABLED -> "false";
+                case L4S_DEVELOPER_OPTION_ENABLED -> "true";
+                case L4S_DEVELOPER_OPTION_AUTOMATIC -> "auto";
+                default -> "unknown(" + config + ")";
+            };
+            pw.println("sL4sEnabledMap: " + configStr);
         } catch (ErrnoException e) {
             pw.println("Failed to read L4S enabled map: " + e);
         }
@@ -2495,22 +2104,16 @@ public class BpfNetMaps {
                             return uid.val + " " + matchToString(match.rule);
                         }
                     });
-            BpfDump.dumpMap(sUidPermissionMap, pw, "sUidPermissionMap",
-                    (uid, permission) -> uid.val + " " + permissionToString(permission.val));
+
             BpfDump.dumpMap(sIngressDiscardMap, pw, "sIngressDiscardMap",
                     (key, value) -> "[" + key.dstAddr + "]: "
-                            + value.iif1 + "(" + mDeps.getIfName(value.iif1) + "), "
-                            + value.iif2 + "(" + mDeps.getIfName(value.iif2) + ")");
+                            + value.val + "(" + mDeps.getIfName(value.val) + ")");
             synchronized (sLocalNetAccessLock) {
                 if (sLocalNetAccessMap != null) {
                     BpfDump.dumpMap(sLocalNetAccessMap, pw,
                             "sLocalNetAccessMap (default is true meaning global)",
                             (key, value) -> " " + key + ": " + value.val);
                 }
-            }
-            if (sLocalNetBlockedUidMap != null) {
-                BpfDump.dumpMap(sLocalNetBlockedUidMap, pw, "sLocalNetBlockedUidMap",
-                        (key, value) -> " " + key + ": " + value.val);
             }
             synchronized (sLocalNetAccessLock) {
                 if (sLocalNetUidHostAllowlistMap != null) {
@@ -2519,22 +2122,10 @@ public class BpfNetMaps {
                             (key, value) -> " " + key + ": " + value.val);
                 }
             }
-            if (sLoopbackAccessMetricsEnabledBpfBoolean != null) {
-                dumpLoopbackAccessMetricsConfig(pw);
+            if (SdkLevel.isAtLeastC()) {
+                dumpLoopbackPermissionEnabledConfig(pw);
             }
             dumpDataSaverConfig(pw);
-            dumpUidMigrationConfig(pw);
-            // Local network permission will be supported from Android C+, update this when
-            // isAtLeastC() is available.
-            if (SdkLevel.isAtLeastB()) {
-                dumpPermissionPropagationConfig(pw);
-            }
-            if (SdkLevel.isAtLeastB()) {
-                dumpLoopbackChecksConfig(pw);
-            }
-            if (SdkLevel.isAtLeastB()) {
-                dumpLocalNetNoteOpsConfig(pw);
-            }
             if (isL4sSupported()) {
                 dumpL4sEnabledConfig(pw);
             }

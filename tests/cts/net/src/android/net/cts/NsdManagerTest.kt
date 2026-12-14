@@ -72,6 +72,7 @@ import com.android.compatibility.common.util.PollingCheck
 import com.android.compatibility.common.util.PropertyUtil
 import com.android.compatibility.common.util.SystemUtil
 import com.android.compatibility.common.util.UiAutomatorUtils2
+import com.android.compatibility.common.util.UserHelper
 import com.android.modules.utils.build.SdkLevel.isAtLeastU
 import com.android.net.module.util.DnsPacket
 import com.android.net.module.util.DnsPacket.ANSECTION
@@ -187,7 +188,7 @@ private const val NO_SUBTYPE = ""
 private const val FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED =
     "android.net.connectivity.android.permission.flags.access_local_network_permission_enabled"
 private const val FLAG_NSD_SERVICE_PICKER =
-    "android.net.connectivity.com.android.tethering.flags.nsd_service_picker"
+    "com.android.tethering.flags.nsd_service_picker"
 private val multicastIpv6Addr = parseNumericAddress("ff02::fb") as Inet6Address
 private val testSrcAddr = parseNumericAddress("2001:db8::123") as Inet6Address
 
@@ -197,10 +198,6 @@ private val testSrcAddr = parseNumericAddress("2001:db8::123") as Inet6Address
 @ConnectivityModuleTest
 @IgnoreUpTo(Build.VERSION_CODES.S_V2)
 class NsdManagerTest {
-    // Rule used to filter CtsNetTestCasesMaxTargetSdkXX
-    @get:Rule
-    val ignoreRule = DevSdkIgnoreRule()
-
     @get:Rule
     val deviceConfigRule = DeviceConfigRule()
 
@@ -213,6 +210,10 @@ class NsdManagerTest {
     }
 
     private val cm by lazy { context.getSystemService(ConnectivityManager::class.java)!! }
+
+    private fun getDisplayId(): Int {
+        return UserHelper(context).mainDisplayId
+    }
     private val serviceName = "NsdTest%09d".format(Random().nextInt(1_000_000_000))
     private val serviceName2 = "NsdTest%09d".format(Random().nextInt(1_000_000_000))
     private val serviceName3 = "NsdTest%09d".format(Random().nextInt(1_000_000_000))
@@ -702,7 +703,7 @@ class NsdManagerTest {
 
     @Test
     @CtsNetTestCasesLocalNetNoPermissions
-    @DevSdkIgnoreRule.IgnoreUpTo(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    @DevSdkIgnoreRule.IgnoreUpTo(Build.VERSION_CODES.BAKLAVA)
     @RequiresFlagsEnabled(
         FLAG_ACCESS_LOCAL_NETWORK_PERMISSION_ENABLED,
         FLAG_NSD_SERVICE_PICKER
@@ -747,7 +748,7 @@ class NsdManagerTest {
 
             // Wait for the picker to appear and click on the second service
             UiAutomatorUtils2.waitFindObject(
-                By.text(serviceName2), UI_TIMEOUT_MS
+                By.text(serviceName2).displayId(getDisplayId()), UI_TIMEOUT_MS
             ).click()
 
             // Expect the next callback to be the 2nd service being found, even though the response
@@ -814,11 +815,14 @@ class NsdManagerTest {
 
             // serviceName should be filtered out by serviceNameFilter, so it should not appear.
             // Only serviceName2 should appear, although its payload was received later.
+            val displayId = getDisplayId()
             UiAutomatorUtils2.waitFindObject(
-                By.text(serviceName2), UI_TIMEOUT_MS
+                By.text(serviceName2).displayId(displayId), UI_TIMEOUT_MS
             )
 
-            val service1Text = uiDevice.findObject(By.text(serviceName))
+            val service1Text = uiDevice.findObject(
+                By.text(serviceName).displayId(displayId)
+            )
             assertNull(service1Text, "Picker showed filtered service $serviceName")
         } cleanup {
             packetReader.handler.post { packetReader.stop() }
@@ -3575,8 +3579,9 @@ class NsdManagerTest {
             replaceServiceNameAndTypeWithTestSuffix(payload2, serviceName2)
             packetReader.sendResponse(buildMdnsPacket(payload2))
 
+            val displayId = getDisplayId()
             val service1Text = UiAutomatorUtils2.waitFindObject(
-                By.text("Display Name 1"), UI_TIMEOUT_MS
+                By.text("Display Name 1").displayId(displayId), UI_TIMEOUT_MS
             )
             assertNotNull(
                 service1Text,
@@ -3584,7 +3589,7 @@ class NsdManagerTest {
             )
 
             val service2Text = UiAutomatorUtils2.waitFindObject(
-                By.text(serviceName2), UI_TIMEOUT_MS
+                By.text(serviceName2).displayId(displayId), UI_TIMEOUT_MS
             )
             assertNotNull(service2Text, "Picker did not show service 2 with its service name")
         } cleanup {
@@ -3615,15 +3620,16 @@ class NsdManagerTest {
             )
             discoveryRecord.expectCallback<DiscoveryStarted>()
 
+            val displayId = getDisplayId()
             // Find and click the standard dialog negative button (Cancel)
             val buttonMatcher = By.pkg(Pattern.compile(".*android.connectivity.resources"))
-                .res("android:id/button2")
+                .res("android:id/button2").displayId(displayId)
             val cancelButton = uiDevice.wait(Until.findObject(buttonMatcher), UI_TIMEOUT_MS)
             assertNotNull(cancelButton, "Cancel button not found")
             cancelButton.click()
 
             // Expect DiscoveryStopped callback
-            discoveryRecord.expectCallback<DiscoveryStopped>()
+            discoveryRecord.expectCallback<DiscoveryStopped>(UI_TIMEOUT_MS)
         } cleanup {
             handlerThread.waitForIdle(TIMEOUT_MS)
             // If discovery is already stopped, this is a no-op; otherwise it ensures discovery
@@ -4005,20 +4011,30 @@ class NsdManagerTest {
             replaceServiceNameAndTypeWithTestSuffix(payload2, serviceName2)
             packetReader.sendResponse(buildMdnsPacket(payload2))
 
+            val displayId = getDisplayId()
             // Only serviceName2 should appear because its attribute matches.
-            val service2Text = uiDevice.wait(Until.findObject(By.text(serviceName2)), UI_TIMEOUT_MS)
+            val service2Text = uiDevice.wait(
+                Until.findObject(By.text(serviceName2).displayId(displayId)),
+                UI_TIMEOUT_MS
+            )
             assertNotNull(service2Text, "Picker did not show matching service $serviceName2")
 
-            val service1Text = uiDevice.findObject(By.text(serviceName))
+            val service1Text = uiDevice.findObject(
+                By.text(serviceName).displayId(displayId)
+            )
             assertNull(service1Text, "Picker showed non-matching service $serviceName")
 
             // Select the service
             service2Text.click()
 
-            if (useServiceInfoCallback) {
-                return@tryTest serviceInfoCallback.expectCallback<ServiceUpdated>().serviceInfo
+            return@tryTest if (useServiceInfoCallback) {
+                serviceInfoCallback
+                    .expectCallback<ServiceUpdated>(UI_TIMEOUT_MS)
+                    .serviceInfo
             } else {
-                return@tryTest discoveryRecord.expectCallback<ServiceFound>().serviceInfo
+                discoveryRecord
+                    .expectCallback<ServiceFound>(UI_TIMEOUT_MS)
+                    .serviceInfo
             }
         } cleanup {
             packetReader.handler.post { packetReader.stop() }

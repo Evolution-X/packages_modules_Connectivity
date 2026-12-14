@@ -15,21 +15,29 @@
  */
 
 #include <nativehelper/JNIHelp.h>
-#include <log/log.h>
+#define LOG_TAG "com_android_net_module_util"
+#include <android/log.h>
 
 namespace android {
 
+int register_com_android_net_module_util_TcUtils(JNIEnv* env, char const* class_name);
+
+namespace bpf {
+
 int register_com_android_net_module_util_BpfMap(JNIEnv* env, char const* class_name);
 int register_com_android_net_module_util_BpfBitmap(JNIEnv* env, char const* class_name);
-int register_com_android_net_module_util_TcUtils(JNIEnv* env, char const* class_name);
 int register_com_android_net_module_util_BpfUtils(JNIEnv* env, char const* class_name);
+int register_com_android_net_module_util_BpfRingbuf(JNIEnv* env, char const* class_name);
 
 extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv *env;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-        ALOGE("GetEnv failed");
+        __android_log_print(ANDROID_LOG_FATAL, LOG_TAG, "ERROR: GetEnv failed");
         return JNI_ERR;
     }
+
+    if (register_com_android_net_module_util_TcUtils(env,
+            "android/net/connectivity/com/android/net/module/util/TcUtils") < 0) return JNI_ERR;
 
     if (register_com_android_net_module_util_BpfMap(env,
             "android/net/connectivity/com/android/net/module/util/BpfMap") < 0) return JNI_ERR;
@@ -37,13 +45,14 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     if (register_com_android_net_module_util_BpfBitmap(env,
             "android/net/connectivity/com/android/net/module/util/BpfBitmap") < 0) return JNI_ERR;
 
-    if (register_com_android_net_module_util_TcUtils(env,
-            "android/net/connectivity/com/android/net/module/util/TcUtils") < 0) return JNI_ERR;
-
     if (register_com_android_net_module_util_BpfUtils(env,
             "android/net/connectivity/com/android/net/module/util/BpfUtils") < 0) return JNI_ERR;
+
+    if (register_com_android_net_module_util_BpfRingbuf(env,
+            "android/net/connectivity/com/android/net/module/util/BpfRingbuf") < 0) return JNI_ERR;
 
     return JNI_VERSION_1_6;
 }
 
-};
+}; // namespace bpf
+}; // namespace android

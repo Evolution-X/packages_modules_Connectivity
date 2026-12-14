@@ -34,6 +34,7 @@ import static com.android.server.vcn.TelephonySubscriptionTracker.TelephonySubsc
 
 import static java.util.Objects.requireNonNull;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SuppressLint;
@@ -161,9 +162,8 @@ import java.util.concurrent.TimeUnit;
  * | bring them up, and releasing them as they become no longer necessary  |
  * +-----------------------------------------------------------------------+
  * </pre>
- *
- * @hide
  */
+@Hide
 // TODO(b/180451994): ensure all incoming + outgoing calls have a cleared calling identity
 @TargetApi(Build.VERSION_CODES.BAKLAVA)
 public class VcnManagementService extends IVcnManagementService.Stub {
@@ -574,13 +574,13 @@ public class VcnManagementService extends IVcnManagementService.Stub {
     }
 
     private class VcnSubscriptionTrackerCallback implements TelephonySubscriptionTrackerCallback {
+
         /**
          * Handles subscription group changes, as notified by {@link TelephonySubscriptionTracker}
          *
          * <p>Start any unstarted VCN instances
-         *
-         * @hide
          */
+        @Hide
         public void onNewSnapshot(@NonNull TelephonySubscriptionSnapshot snapshot) {
             // Startup VCN instances
             synchronized (mLock) {
@@ -1461,9 +1461,11 @@ public class VcnManagementService extends IVcnManagementService.Stub {
                             && !lp.getInterfaceName().isEmpty()
                             && Objects.equals(
                                     lp.getInterfaceName(), lpEntry.getValue().getInterfaceName())) {
+                        // If the network changes from being unrestricted to restricted, then we
+                        // need to restart.
                         return mCaps.get(lpEntry.getKey())
                                         .hasCapability(NET_CAPABILITY_NOT_RESTRICTED)
-                                != caps.hasCapability(NET_CAPABILITY_NOT_RESTRICTED);
+                                && !caps.hasCapability(NET_CAPABILITY_NOT_RESTRICTED);
                     }
                 }
             }

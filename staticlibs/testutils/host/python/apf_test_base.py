@@ -39,6 +39,7 @@ class ApfTestBase(multi_devices_test_base.MultiDevicesTestBase):
       adb_utils.adb_shell(ad, f'rm -f {src_path}')
 
   def setup_class(self):
+    self.setup_done = False
     super().setup_class()
 
     # Check test preconditions.
@@ -100,23 +101,28 @@ class ApfTestBase(multi_devices_test_base.MultiDevicesTestBase):
         '/data/local/tmp/server_capture.pcap',
     )
 
+    self.setup_done = True
+
   def teardown_class(self):
-    self._stop_tcpdump(
-        self.clientDevice,
-        self.client_iface_name,
-        'client_capture',
-        '/data/local/tmp/client_capture.pcap',
-    )
-    self._stop_tcpdump(
-        self.serverDevice,
-        self.server_iface_name,
-        'server_capture',
-        '/data/local/tmp/server_capture.pcap',
-    )
-    adb_utils.set_doze_mode(self.clientDevice, False)
-    tether_utils.cleanup_tethering_for_upstream_type(
-        self.serverDevice, UpstreamType.NONE
-    )
+    if self.setup_done:
+        self._stop_tcpdump(
+            self.clientDevice,
+            self.client_iface_name,
+            'client_capture',
+            '/data/local/tmp/client_capture.pcap',
+        )
+        self._stop_tcpdump(
+            self.serverDevice,
+            self.server_iface_name,
+            'server_capture',
+            '/data/local/tmp/server_capture.pcap',
+        )
+        adb_utils.set_doze_mode(self.clientDevice, False)
+        tether_utils.cleanup_tethering_for_upstream_type(
+            self.serverDevice, UpstreamType.NONE
+        )
+
+    super().teardown_class()
 
   def get_and_expect_ipv4_addresses_exist(self):
     self.server_ipv4_addresses = apf_utils.get_ipv4_addresses(
@@ -152,6 +158,13 @@ class ApfTestBase(multi_devices_test_base.MultiDevicesTestBase):
     asserts.assert_true(
         self.client_ipv6_addresses,
         'Client does not have IPv6 address, fail the test.',
+    )
+
+  def check_and_mdns_reply_filter_enabled(self):
+    asserts.skip_if(
+        not self.clientDevice.connectivity_multi_devices_snippet.isApfHandleMdnsReplyFilterEnabled(),
+        'Apf Handle Mdns Reply Filter is not enabled on client'
+        f' {self.clientDevice.serial}.',
     )
 
   def _check_counter_and_packet(
@@ -234,8 +247,8 @@ class ApfTestBase(multi_devices_test_base.MultiDevicesTestBase):
       errors = []
       if not is_counter_increased:
         errors.append(
-            f'APF counter "{counter_name}" did not increase.'
-            f' (before: {count_before_test}, last: {results["last_count"]})'
+            f'APF counter "{counter_name}" did not increase. (before:'
+            f' {count_before_test}, last: {results["last_apf_counter_value"]})'
         )
       if expected_reply_packet and not is_reply_packet_received:
         errors.append(
@@ -256,6 +269,35 @@ class ApfTestBase(multi_devices_test_base.MultiDevicesTestBase):
     assert_utils.expect_with_retry(
         lambda: offload
         in apf_utils.get_apf_config_from_cmd(
-            self.clientDevice, self.client_iface_name
+            self.clientDevice, self.client_iface_name, 'offloads'
         )
+    )
+
+  def expect_apf_mdns_reply_filter_enabled(
+      self, mdns_reply_filter: str, test_case_name
+  ):
+    unexpected_behavior_error = None
+    try:
+      assert_utils.expect_with_retry(
+          lambda: mdns_reply_filter
+          in apf_utils.get_apf_config_from_cmd(
+              self.clientDevice, self.client_iface_name, 'mDNS reply filter'
+          )
+      )
+    except assert_utils.UnexpectedBehaviorError as e:
+      unexpected_behavior_error = e
+
+    if unexpected_behavior_error:
+      asserts.fail(
+          f'{test_case_name} failed. mDNS reply filter "{mdns_reply_filter}" is'
+          f' not enabled. Original error: {unexpected_behavior_error}'
+      )
+
+  def expect_no_multicast_lock_held(self):
+    mcast_mode = apf_utils.get_apf_mcast_mode(
+        self.clientDevice, self.client_iface_name
+    )
+    asserts.skip_if(
+        mcast_mode != 'DROP',
+        f'Multicast lock is still held on {self.clientDevice.serial}.',
     )

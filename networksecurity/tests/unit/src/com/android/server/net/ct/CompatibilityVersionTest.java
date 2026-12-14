@@ -21,18 +21,20 @@ import static com.android.server.net.ct.CertificateTransparencyLogger.CTLogListU
 import static com.android.server.net.ct.CertificateTransparencyLogger.CTLogListUpdateState.VERSION_ALREADY_EXISTS;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
-import org.json.JSONException;
-import org.json.JSONObject;
+import com.android.server.net.ct.internal.fbs.LogList;
+
+import com.google.flatbuffers.FlatBufferBuilder;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -42,7 +44,7 @@ import java.io.InputStream;
 @RunWith(JUnit4.class)
 public class CompatibilityVersionTest {
 
-    private static final String TEST_VERSION = "v123";
+    private static final String TEST_VERSION = Config.COMPATIBILITY_VERSION_V3;
     private static final long LOG_LIST_TIMESTAMP = 123456789L;
     private static final String SIGNATURE = "fake_signature";
 
@@ -57,7 +59,7 @@ public class CompatibilityVersionTest {
         CompatibilityVersion.setRootDirectoryForTesting(mTestDir);
         mCompatVersion =
                 new CompatibilityVersion(
-                        TEST_VERSION, Config.URL_SIGNATURE_V2, Config.URL_LOG_LIST_V2);
+                        TEST_VERSION, Config.URL_SIGNATURE_V3, Config.URL_LOG_LIST_V3);
         mLogListFileName = mCompatVersion.getLogsFile().getName();
     }
 
@@ -95,50 +97,44 @@ public class CompatibilityVersionTest {
 
     @Test
     public void testCompatibilityVersion_installSuccessful_keepsStatusDetails() throws Exception {
-        String version = "i_am_version";
-        JSONObject logList = makeLogList(version, "i_am_content");
+        byte[] logList = makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 2);
+        LogListUpdateStatus.Builder builder =
+                LogListUpdateStatus.builder().setSignature(SIGNATURE).setState(UNKNOWN_STATE);
 
-        try (InputStream inputStream = asStream(logList)) {
-            assertThat(
-                            mCompatVersion.install(
-                                    inputStream,
-                                    LogListUpdateStatus.builder()
-                                            .setSignature(SIGNATURE)
-                                            .setState(UNKNOWN_STATE)))
-                    .isEqualTo(
-                            LogListUpdateStatus.builder()
-                                    .setSignature(SIGNATURE)
-                                    .setLogListTimestamp(LOG_LIST_TIMESTAMP)
-                                    // Ensure the state is correctly overridden to SUCCESS
-                                    .setState(SUCCESS)
-                                    .build());
-        }
+        mCompatVersion.install(logList, builder);
+
+        assertThat(builder.build())
+                .isEqualTo(
+                        LogListUpdateStatus.builder()
+                                .setSignature(SIGNATURE)
+                                .setLogListTimestamp(LOG_LIST_TIMESTAMP)
+                                // Ensure the state is correctly overridden to SUCCESS
+                                .setState(SUCCESS)
+                                .build());
     }
 
     @Test
     public void testCompatibilityVersion_installSuccessful() throws Exception {
-        String version = "i_am_version";
-        JSONObject logList = makeLogList(version, "i_am_content");
+        byte[] logList = makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 2);
+        LogListUpdateStatus.Builder builder = LogListUpdateStatus.builder();
 
-        try (InputStream inputStream = asStream(logList)) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
-        }
+        mCompatVersion.install(logList, builder);
 
+        assertThat(builder.build()).isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
         File logListFile = mCompatVersion.getLogsFile();
         assertThat(logListFile.exists()).isTrue();
         assertThat(logListFile.getCanonicalPath())
                 .isEqualTo(
-                        // <path-to-test-files>/v123/logs-i_am_version/log_list.json
+                        // <path-to-test-files>/v3/logs-1.2/log_list.ctfb
                         new File(
                                         new File(
                                                 mCompatVersion.getVersionDir(),
-                                                CompatibilityVersion.LOGS_DIR_PREFIX + version),
+                                                CompatibilityVersion.LOGS_DIR_PREFIX + "1.2"),
                                         mLogListFileName)
                                 .getCanonicalPath());
         assertThat(logListFile.getAbsolutePath())
                 .isEqualTo(
-                        // <path-to-test-files>/v123/current/log_list.json
+                        // <path-to-test-files>/v3/current/log_list.ctfb
                         new File(
                                         new File(
                                                 mCompatVersion.getVersionDir(),
@@ -149,10 +145,10 @@ public class CompatibilityVersionTest {
 
     @Test
     public void testCompatibilityVersion_deleteSuccessfully() throws Exception {
-        try (InputStream inputStream = asStream(makeLogList(/* version= */ "123", "any_content"))) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
-        }
+        LogListUpdateStatus.Builder builder = LogListUpdateStatus.builder();
+        mCompatVersion.install(
+                makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 2), builder);
+        assertThat(builder.build()).isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
 
         mCompatVersion.delete();
 
@@ -161,18 +157,19 @@ public class CompatibilityVersionTest {
 
     @Test
     public void testCompatibilityVersion_invalidLogList() throws Exception {
-        try (InputStream inputStream = new ByteArrayInputStream(("not_a_valid_list".getBytes()))) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(LogListUpdateStatus.builder().setState(LOG_LIST_INVALID).build());
-        }
+        LogListUpdateStatus.Builder builder = LogListUpdateStatus.builder();
 
+        mCompatVersion.install("not_a_valid_list".getBytes(), builder);
+
+        assertThat(builder.build())
+                .isEqualTo(LogListUpdateStatus.builder().setState(LOG_LIST_INVALID).build());
         assertThat(mCompatVersion.getLogsFile().exists()).isFalse();
     }
 
     @Test
     public void testCompatibilityVersion_incompleteVersionExists_replacesOldVersion()
             throws Exception {
-        String existingVersion = "666";
+        String existingVersion = "6.6";
         File existingLogDir =
                 new File(
                         mCompatVersion.getVersionDir(),
@@ -181,93 +178,178 @@ public class CompatibilityVersionTest {
         File logsListFile = new File(existingLogDir, mLogListFileName);
         assertThat(logsListFile.createNewFile()).isTrue();
 
-        JSONObject newLogList = makeLogList(existingVersion, "i_am_the_real_content");
-        try (InputStream inputStream = asStream(newLogList)) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
-        }
+        byte[] newLogList = makeLogList(/* majorVersion= */ 6, /* minorVersion= */ 6);
+        LogListUpdateStatus.Builder builder = LogListUpdateStatus.builder();
+        mCompatVersion.install(newLogList, builder);
 
-        assertThat(readAsString(logsListFile)).isEqualTo(newLogList.toString());
+        assertThat(builder.build()).isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
+        assertThat(readAsBytes(logsListFile)).isEqualTo(newLogList);
     }
 
     @Test
     public void testCompatibilityVersion_versionAlreadyExists_earlierTimestamp_installFails()
             throws Exception {
-        String existingVersion = "666";
-        long existingTimestamp = 123456;
-        JSONObject existingLogList =
-                makeLogList(existingVersion, "i_was_installed_successfully", existingTimestamp);
-        try (InputStream inputStream = asStream(existingLogList)) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp));
-        }
+        long existingTimestamp = 123456L;
+        byte[] existingLogList =
+                makeLogList(/* majorVersion= */ 6, /* minorVersion= */ 6, existingTimestamp);
+        LogListUpdateStatus.Builder firstUpdateBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(existingLogList, firstUpdateBuilder);
+        assertThat(firstUpdateBuilder.build())
+                .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp));
 
-        try (InputStream inputStream =
-                asStream(
-                        makeLogList(
-                                existingVersion,
-                                "i_am_same_version_but_older",
-                                existingTimestamp - 1))) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(
-                            LogListUpdateStatus.builder()
-                                    .setState(VERSION_ALREADY_EXISTS)
-                                    .setLogListTimestamp(existingTimestamp - 1)
-                                    .build());
-        }
+        LogListUpdateStatus.Builder secondUpdateBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(
+                makeLogList(
+                        /* majorVersion= */ 6,
+                        /* minorVersion= */ 6,
+                        existingTimestamp - 1),
+                secondUpdateBuilder);
 
-        assertThat(readAsString(mCompatVersion.getLogsFile()))
-                .isEqualTo(existingLogList.toString());
+        assertThat(secondUpdateBuilder.build())
+                .isEqualTo(
+                        LogListUpdateStatus.builder()
+                                .setState(VERSION_ALREADY_EXISTS)
+                                .setLogListTimestamp(existingTimestamp - 1)
+                                .build());
+        assertThat(readAsBytes(mCompatVersion.getLogsFile())).isEqualTo(existingLogList);
     }
 
     @Test
     public void testCompatibilityVersion_versionAlreadyExists_laterTimestamp_installSucceeds()
             throws Exception {
-        String existingVersion = "666";
         long existingTimestamp = 123456L;
-        JSONObject existingLogList =
-                makeLogList(existingVersion, "i_was_installed_successfully", existingTimestamp);
-        try (InputStream inputStream = asStream(existingLogList)) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp));
-        }
+        byte[] existingLogList =
+                makeLogList(/* majorVersion= */ 6, /* minorVersion= */ 6, existingTimestamp);
+        LogListUpdateStatus.Builder firstUpdateBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(existingLogList, firstUpdateBuilder);
+        assertThat(firstUpdateBuilder.build())
+                .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp));
 
-        JSONObject newLogList =
-                makeLogList(existingVersion, "i_am_same_version_but_newer", existingTimestamp + 1);
-        try (InputStream inputStream = asStream(newLogList)) {
-            assertThat(mCompatVersion.install(inputStream, LogListUpdateStatus.builder()))
-                    .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp + 1));
-        }
+        byte[] newLogList =
+                makeLogList(
+                        /* majorVersion= */ 6, /* minorVersion= */ 6, existingTimestamp + 1);
+        LogListUpdateStatus.Builder secondUpdateBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(newLogList, secondUpdateBuilder);
 
-        assertThat(readAsString(mCompatVersion.getLogsFile())).isEqualTo(newLogList.toString());
+        assertThat(secondUpdateBuilder.build())
+                .isEqualTo(getSuccessfulUpdateStatus(existingTimestamp + 1));
+        assertThat(readAsBytes(mCompatVersion.getLogsFile())).isEqualTo(newLogList);
     }
 
-    private static InputStream asStream(JSONObject logList) throws IOException {
-        return new ByteArrayInputStream(logList.toString().getBytes());
+    @Test
+    public void testCompatibilityVersion_installWithStaleTempSymlink_recoversAndSucceeds()
+            throws Exception {
+        // Create a stale real directory named "new_symlink" where the temp symlink will be created
+        File staleSymlink = new File(mCompatVersion.getVersionDir(), "new_symlink");
+        assertThat(staleSymlink.mkdirs()).isTrue();
+
+        byte[] logList = makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 2);
+        LogListUpdateStatus.Builder builder = LogListUpdateStatus.builder();
+        mCompatVersion.install(logList, builder);
+
+        assertThat(builder.build()).isEqualTo(getSuccessfulUpdateStatus(LOG_LIST_TIMESTAMP));
     }
 
-    private static JSONObject makeLogList(String version, String content) throws JSONException {
-        return makeLogList(version, content, LOG_LIST_TIMESTAMP);
+    @Test
+    // Test the situation described in b/513384388.
+    public void testCompatibilityVersion_downgradeAttack_installFails()
+            throws Exception {
+        long firstTimestamp = 2000L;
+        byte[] firstLogList =
+                makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 2, firstTimestamp);
+        LogListUpdateStatus.Builder updateStatusBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(firstLogList, updateStatusBuilder);
+        assertThat(updateStatusBuilder.build())
+                .isEqualTo(getSuccessfulUpdateStatus(firstTimestamp));
+
+        // Now install a newer version
+        long secondTimestamp = 3000L;
+        byte[] secondLogList =
+                makeLogList(/* majorVersion= */ 1, /* minorVersion= */ 3, secondTimestamp);
+        updateStatusBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(secondLogList, updateStatusBuilder);
+        assertThat(updateStatusBuilder.build())
+                .isEqualTo(getSuccessfulUpdateStatus(secondTimestamp));
+
+        // Verify that the first version directory was deleted
+        File firstLogDir =
+                new File(
+                        mCompatVersion.getVersionDir(),
+                        CompatibilityVersion.LOGS_DIR_PREFIX + "1.2");
+        assertThat(firstLogDir.exists()).isFalse();
+
+        // Now try to replay the first version (downgrade)
+        updateStatusBuilder = LogListUpdateStatus.builder();
+        mCompatVersion.install(firstLogList, updateStatusBuilder);
+
+        assertThat(updateStatusBuilder.build())
+                .isEqualTo(
+                        LogListUpdateStatus.builder()
+                                .setState(VERSION_ALREADY_EXISTS)
+                                .setLogListTimestamp(firstTimestamp)
+                                .build());
+
+        // Ensure the current logs file is still the second one
+        assertThat(readAsBytes(mCompatVersion.getLogsFile())).isEqualTo(secondLogList);
     }
 
-    private static JSONObject makeLogList(String version, String content, long timestamp)
-            throws JSONException {
-        return new JSONObject()
-                .put("version", version)
-                .put("log_list_timestamp", timestamp)
-                .put("content", content);
+    @Test
+    public void testCompatibilityVersion_installMock_success() throws Exception {
+        long timestamp = 123456789L;
+
+        // Verifies that installMock successfully installs a mock log list.
+        mCompatVersion.installMock(timestamp);
+
+        File logListFile = mCompatVersion.getLogsFile();
+        assertThat(logListFile.exists()).isTrue();
+        // installMock hardcodes versionMajor=1 and versionMinor=1, so the directory should be
+        // logs-1.1
+        assertThat(logListFile.getCanonicalPath())
+                .isEqualTo(
+                        new File(
+                                        new File(
+                                                mCompatVersion.getVersionDir(),
+                                                CompatibilityVersion.LOGS_DIR_PREFIX + "1.1"),
+                                        mLogListFileName)
+                                .getCanonicalPath());
+    }
+
+    @Test
+    public void testCompatibilityVersion_installMock_failsWhenOlderTimestamp() throws Exception {
+        long existingTimestamp = 2000L;
+        mCompatVersion.installMock(existingTimestamp);
+
+        // Verifies that installMock throws an exception if the installation fails
+        // (e.g., older timestamp).
+        long olderTimestamp = 1000L;
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> mCompatVersion.installMock(olderTimestamp));
+
+        assertThat(exception).hasMessageThat().contains("Install of mock log list failed.");
+    }
+
+    private static byte[] makeLogList(int majorVersion, int minorVersion) {
+        return makeLogList(majorVersion, minorVersion, LOG_LIST_TIMESTAMP);
+    }
+
+    private static byte[] makeLogList(int majorVersion, int minorVersion, long timestamp) {
+        FlatBufferBuilder builder = new FlatBufferBuilder();
+        int offset = LogList.createLogList(builder, majorVersion, minorVersion, timestamp, 0);
+        builder.finish(offset);
+        return builder.sizedByteArray();
     }
 
     private static LogListUpdateStatus getSuccessfulUpdateStatus(long timestamp) {
         return LogListUpdateStatus.builder()
-                .setState(SUCCESS)
-                .setLogListTimestamp(timestamp)
-                .build();
+                 .setState(SUCCESS)
+                 .setLogListTimestamp(timestamp)
+                 .build();
     }
 
-    private static String readAsString(File file) throws IOException {
+    private static byte[] readAsBytes(File file) throws IOException {
         try (InputStream in = new FileInputStream(file)) {
-            return new String(in.readAllBytes());
+            return in.readAllBytes();
         }
     }
 }

@@ -48,13 +48,13 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructTimeval;
+import android.util.IndentingPrintWriter;
 import android.util.LocalLog;
 import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.net.module.util.BinderUtils;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.DeviceConfigUtils;
@@ -90,7 +90,8 @@ public class AutomaticOnOffKeepaliveTracker {
     private static final int[] ADDRESS_FAMILIES = new int[] {AF_INET6, AF_INET};
     private static final long LOW_TCP_POLLING_INTERVAL_MS = 1_000L;
     private static final int ADJUST_TCP_POLLING_DELAY_MS = 2000;
-    private static final String AUTOMATIC_ON_OFF_KEEPALIVE_DISABLE_FLAG =
+    @VisibleForTesting
+    public static final String AUTOMATIC_ON_OFF_KEEPALIVE_DISABLE_FLAG =
             "automatic_on_off_keepalive_disable_flag";
     public static final long METRICS_COLLECTION_DURATION_MS = 24 * 60 * 60 * 1_000L;
 
@@ -195,6 +196,7 @@ public class AutomaticOnOffKeepaliveTracker {
      * See the documentation for the states for more detail.
      */
     public class AutomaticOnOffKeepalive implements IBinder.DeathRecipient {
+        // TODO: Make this mutable and get rid of the copy constructor.
         @NonNull
         private final KeepaliveTracker.KeepaliveInfo mKi;
         @NonNull
@@ -209,6 +211,7 @@ public class AutomaticOnOffKeepaliveTracker {
         private final Network mUnderpinnedNetwork;
 
         AutomaticOnOffKeepalive(@NonNull final KeepaliveTracker.KeepaliveInfo ki,
+                @Nullable final FileDescriptor fd,
                 final boolean autoOnOff, @Nullable Network underpinnedNetwork)
                 throws InvalidSocketException {
             this.mKi = Objects.requireNonNull(ki);
@@ -221,7 +224,7 @@ public class AutomaticOnOffKeepaliveTracker {
                             AUTOMATIC_ON_OFF_KEEPALIVE_DISABLE_FLAG));
             if (autoOnOff && enabled) {
                 mAutomaticOnOffState = STATE_ENABLED;
-                if (null == ki.mFd) {
+                if (null == fd) {
                     throw new IllegalArgumentException("fd can't be null with automatic "
                             + "on/off keepalives");
                 }
@@ -235,8 +238,21 @@ public class AutomaticOnOffKeepaliveTracker {
 
             // A null fd is acceptable in KeepaliveInfo for backward compatibility of
             // PacketKeepalive API, but it must never happen with automatic keepalives.
-            // TODO : remove mFd from KeepaliveInfo.
-            mFd = dupFd(ki.mFd);
+            mFd = dupFd(fd);
+        }
+
+        /**
+         * Effectively a copy constructor. Needed because mKi is final and immutable.
+         */
+        private AutomaticOnOffKeepalive(AutomaticOnOffKeepalive orig,
+                KeepaliveTracker.KeepaliveInfo ki) {
+            mCallback = orig.mCallback;
+            mFd = orig.mFd;  // no dup. original object must be deleted immediately.
+            mAlarmListener = orig.mAlarmListener;
+            mAutomaticOnOffState = orig.mAutomaticOnOffState;
+            mUnderpinnedNetwork = orig.mUnderpinnedNetwork;
+
+            mKi = ki;
         }
 
         private FileDescriptor dupFd(FileDescriptor fd) throws InvalidSocketException {
@@ -269,12 +285,15 @@ public class AutomaticOnOffKeepaliveTracker {
 
         @Override
         public void binderDied() {
+            // TODO: this races with KeepaliveTracker.KeepaliveInfo#binderDied, and can cause the
+            // fd to be closed before stopSocketMonitor is called.
             mEventLog.log("Binder died : " + mCallback);
             mConnectivityServiceHandler.post(() -> cleanupAutoOnOffKeepalive(this));
         }
 
         /** Close this automatic on/off keepalive */
         public void close() {
+            // TODO: stop the TcpSocketMopnito
             // Close the duplicated fd that maintains the lifecycle of socket. If this fd was
             // not duplicated this is a no-op.
             FileUtils.closeQuietly(mFd);
@@ -292,18 +311,6 @@ public class AutomaticOnOffKeepaliveTracker {
                     Log.e(TAG, "Get unexpected state:" + state);
                     return Integer.toString(state);
             }
-        }
-
-        /**
-         * Construct a new AutomaticOnOffKeepalive from existing AutomaticOnOffKeepalive with a
-         * new KeepaliveInfo.
-         */
-        public AutomaticOnOffKeepalive withKeepaliveInfo(KeepaliveTracker.KeepaliveInfo ki)
-                throws InvalidSocketException {
-            return new AutomaticOnOffKeepalive(
-                    ki,
-                    mAutomaticOnOffState != STATE_ALWAYS_ON /* autoOnOff */,
-                    mUnderpinnedNetwork);
         }
 
         @Override
@@ -417,18 +424,11 @@ public class AutomaticOnOffKeepaliveTracker {
             throw new IllegalStateException("Should not resume non-auto keepalive");
         }
         if (autoKi.mAutomaticOnOffState == STATE_ENABLED) return;
-        KeepaliveTracker.KeepaliveInfo newKi;
-        try {
-            // Get fd from AutomaticOnOffKeepalive since the fd in the original
-            // KeepaliveInfo should be closed.
-            newKi = autoKi.mKi.withFd(autoKi.mFd);
-        } catch (InvalidSocketException | IllegalArgumentException | SecurityException e) {
-            Log.e(TAG, "Fail to construct keepalive", e);
-            mKeepaliveTracker.notifyErrorCallback(autoKi.mCallback, ERROR_INVALID_SOCKET);
-            return;
-        }
+        // TODO: the current KeepaliveInfo is now newKi, but this object still stores the old mKi.
+        // This will create a problem in cleanup.
+        final KeepaliveTracker.KeepaliveInfo newKi = autoKi.mKi.resumed();
         autoKi.mAutomaticOnOffState = STATE_ENABLED;
-        final int error = handleResumeKeepalive(newKi);
+        final int error = handleResumeKeepalive(newKi, autoKi.mFd);
         if (error != SUCCESS) {
             // Failed to start the keepalive
             cleanupAutoOnOffKeepalive(autoKi);
@@ -493,22 +493,16 @@ public class AutomaticOnOffKeepaliveTracker {
     public void handleStartKeepalive(Message message) {
         final AutomaticOnOffKeepalive target = (AutomaticOnOffKeepalive) message.obj;
         final Pair<Integer, KeepaliveTracker.KeepaliveInfo> res =
-                mKeepaliveTracker.handleStartKeepalive(target.mKi);
+                mKeepaliveTracker.handleStartKeepalive(target.mKi, target.mFd);
         final int error = res.first;
         if (error != SUCCESS) {
             mEventLog.log("Failed to start keepalive " + target.mCallback + " on "
                     + target.getNetwork() + " with error " + error);
+            target.close();
             return;
         }
         // Generate a new auto ki with the started keepalive info.
-        final AutomaticOnOffKeepalive autoKi;
-        try {
-            autoKi = target.withKeepaliveInfo(res.second);
-            target.close();
-        } catch (InvalidSocketException e) {
-            Log.wtf(TAG, "Fail to create AutomaticOnOffKeepalive", e);
-            return;
-        }
+        final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(target, res.second);
 
         mEventLog.log("Start keepalive " + autoKi.mCallback + " on " + autoKi.getNetwork());
         mKeepaliveStatsTracker.onStartKeepalive(
@@ -538,9 +532,10 @@ public class AutomaticOnOffKeepaliveTracker {
      *
      * @return SUCCESS if the keepalive is successfully starting and the error reason otherwise.
      */
-    private int handleResumeKeepalive(@NonNull final KeepaliveTracker.KeepaliveInfo ki) {
+    private int handleResumeKeepalive(@NonNull final KeepaliveTracker.KeepaliveInfo ki,
+            @Nullable FileDescriptor fd) {
         final Pair<Integer, KeepaliveTracker.KeepaliveInfo> res =
-                mKeepaliveTracker.handleStartKeepalive(ki);
+                mKeepaliveTracker.handleStartKeepalive(ki, fd);
         final KeepaliveTracker.KeepaliveInfo startedKi = res.second;
         final int error = res.first;
         if (error != SUCCESS) {
@@ -591,6 +586,8 @@ public class AutomaticOnOffKeepaliveTracker {
         // app dies immediately, or if the app died before the link to death could be registered.
         if (!mAutomaticOnOffKeepalives.remove(autoKi)) return;
 
+        // TODO: clean up mKi?
+
         autoKi.mKi.mCallback.asBinder().unlinkToDeath(autoKi, 0);
     }
 
@@ -607,12 +604,15 @@ public class AutomaticOnOffKeepaliveTracker {
             @NonNull String srcAddrString,
             int srcPort,
             @NonNull String dstAddrString,
-            int dstPort, boolean automaticOnOffKeepalives, @Nullable Network underpinnedNetwork) {
-        final KeepaliveTracker.KeepaliveInfo ki = mKeepaliveTracker.makeNattKeepaliveInfo(nai, fd,
-                intervalSeconds, cb, srcAddrString, srcPort, dstAddrString, dstPort);
+            int dstPort, boolean automaticOnOffKeepalives, @Nullable Network underpinnedNetwork,
+            int pid, int uid, boolean privileged) {
+
+        final KeepaliveTracker.KeepaliveInfo ki = mKeepaliveTracker.makeNattKeepaliveInfo(nai,
+                intervalSeconds, cb, srcAddrString, srcPort, dstAddrString, dstPort,
+                pid, uid, privileged);
         if (null == ki) return;
         try {
-            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki,
+            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki, fd,
                     automaticOnOffKeepalives, underpinnedNetwork);
             mEventLog.log("Start natt keepalive " + cb + " on " + nai.network
                     + " " + srcAddrString + ":" + srcPort
@@ -641,12 +641,15 @@ public class AutomaticOnOffKeepaliveTracker {
             @NonNull String dstAddrString,
             int dstPort,
             boolean automaticOnOffKeepalives,
-            @Nullable Network underpinnedNetwork) {
+            @Nullable Network underpinnedNetwork,
+            int pid, int uid, boolean privileged) {
+
         final KeepaliveTracker.KeepaliveInfo ki = mKeepaliveTracker.makeNattKeepaliveInfo(nai, fd,
-                resourceId, intervalSeconds, cb, srcAddrString, dstAddrString, dstPort);
+                resourceId, intervalSeconds, cb, srcAddrString, dstAddrString, dstPort,
+                pid, uid, privileged);
         if (null == ki) return;
         try {
-            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki,
+            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki, fd,
                     automaticOnOffKeepalives, underpinnedNetwork);
             mEventLog.log("Start natt keepalive " + cb + " on " + nai.network
                     + " " + srcAddrString
@@ -674,12 +677,13 @@ public class AutomaticOnOffKeepaliveTracker {
     public void startTcpKeepalive(@Nullable NetworkAgentInfo nai,
             @NonNull FileDescriptor fd,
             int intervalSeconds,
-            @NonNull ISocketKeepaliveCallback cb) {
+            @NonNull ISocketKeepaliveCallback cb,
+            int pid, int uid, boolean privileged) {
         final KeepaliveTracker.KeepaliveInfo ki = mKeepaliveTracker.makeTcpKeepaliveInfo(nai, fd,
-                intervalSeconds, cb);
+                intervalSeconds, cb, pid, uid, privileged);
         if (null == ki) return;
         try {
-            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki,
+            final AutomaticOnOffKeepalive autoKi = new AutomaticOnOffKeepalive(ki, fd,
                     false /* autoOnOff, tcp keepalives are never auto on/off */,
                     null /* underpinnedNetwork, tcp keepalives do not refer to this */);
             mConnectivityServiceHandler.obtainMessage(CMD_REQUEST_START_KEEPALIVE, autoKi)
@@ -857,7 +861,7 @@ public class AutomaticOnOffKeepaliveTracker {
 
     /**
      * Temporarily use low TCP polling timer for testing.
-     * The value works when the time set is more than {@link System.currentTimeMillis()}.
+     * The value works when the time set is more than {@link System#currentTimeMillis()}.
      */
     public void handleSetTestLowTcpPollingTimer(long timeMs) {
         Log.d(TAG, "handleSetTestLowTcpPollingTimer: " + timeMs);

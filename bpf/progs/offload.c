@@ -63,10 +63,10 @@ DEFINE_BPF_MAP_GRW(tether_downstream64_map, HASH, TetherDownstream64Key, TetherD
 DEFINE_BPF_MAP_GRW(tether_upstream6_map, HASH, TetherUpstream6Key, Tether6Value, 64,
                    AID_NETWORK_STACK)
 
-function int do_forward6(struct __sk_buff* skb,
-                         const struct rawip_bool rawip,
-                         const struct stream_bool stream,
-                         __unused const struct kver_uint kver) {
+function long do_forward6(struct __sk_buff* skb,
+                          const struct rawip_bool rawip,
+                          const struct stream_bool stream,
+                          __unused const struct kver_uint kver) {
     const bool is_ethernet = !rawip.rawip;
 
     // Must be meta-ethernet IPv6 frame
@@ -103,7 +103,13 @@ function int do_forward6(struct __sk_buff* skb,
     int gso_hdr_size = sizeof(struct ipv6hdr);
     // If hardware offload is running and programming flows based on conntrack entries,
     // try not to interfere with it.
-    if (ip6->nexthdr == IPPROTO_TCP) {
+    if (ip6->nexthdr == IPPROTO_FRAGMENT) {
+        // We cannot bpf forward >pmtu packets, thus we'd punt large fragments,
+        // but the final fragment might be small enough to get bpf forwarded...
+        // This would result in ipv6 defrag (for conntrack) failure in our local kernel...
+        // We thus need to simply punt all ipv6 fragments...
+        TC_PUNT(IS_IPV6_FRAG);
+    } else if (ip6->nexthdr == IPPROTO_TCP) {
         // don't need to check return code, as it's effectively checked in the next 'if' below
         bpf_skb_pull_data(skb, l2_header_size + IP6_HLEN + TCP_HLEN);
 
@@ -330,17 +336,17 @@ DEFINE_BPF_MAP_GRW(tether_downstream4_map, HASH, Tether4Key, Tether4Value, 1024,
 
 DEFINE_BPF_MAP_GRW(tether_upstream4_map, HASH, Tether4Key, Tether4Value, 1024, AID_NETWORK_STACK)
 
-function int do_forward4_bottom(struct __sk_buff* skb,
-                                const int l2_header_size,
-                                void* data,
-                                const void* data_end,
-                                struct ethhdr* eth,
-                                struct iphdr* ip,
-                                const struct rawip_bool rawip,
-                                const struct stream_bool stream,
-                                const struct updatetime_bool updatetime,
-                                const bool is_tcp,
-                                __unused const struct kver_uint kver) {
+function long do_forward4_bottom(struct __sk_buff* skb,
+                                 const int l2_header_size,
+                                 void* data,
+                                 const void* data_end,
+                                 struct ethhdr* eth,
+                                 struct iphdr* ip,
+                                 const struct rawip_bool rawip,
+                                 const struct stream_bool stream,
+                                 const struct updatetime_bool updatetime,
+                                 const bool is_tcp,
+                                 __unused const struct kver_uint kver) {
     const bool is_ethernet = !rawip.rawip;
     struct tcphdr* tcph = is_tcp ? (void*)(ip + 1) : NULL;
     struct udphdr* udph = is_tcp ? NULL : (void*)(ip + 1);
@@ -537,11 +543,11 @@ function int do_forward4_bottom(struct __sk_buff* skb,
     return bpf_redirect(v->oif, 0 /* this is effectively BPF_F_EGRESS */);
 }
 
-function int do_forward4(struct __sk_buff* skb,
-                         const struct rawip_bool rawip,
-                         const struct stream_bool stream,
-                         const struct updatetime_bool updatetime,
-                         const struct kver_uint kver) {
+function long do_forward4(struct __sk_buff* skb,
+                          const struct rawip_bool rawip,
+                          const struct stream_bool stream,
+                          const struct updatetime_bool updatetime,
+                          const struct kver_uint kver) {
     const bool is_ethernet = !rawip.rawip;
 
     // Require ethernet dst mac address to be our unicast address.
@@ -590,7 +596,7 @@ function int do_forward4(struct __sk_buff* skb,
     if (ntohs(ip->tot_len) < sizeof(*ip)) TC_PUNT(TRUNCATED_IPV4);
 
     // We are incapable of dealing with IPv4 fragments
-    if (ip->frag_off & ~htons(IP_DF)) TC_PUNT(IS_IP_FRAG);
+    if (ip->frag_off & ~htons(IP_DF)) TC_PUNT(IS_IPV4_FRAG);
 
     // Cannot decrement during forward if already zero or would be zero,
     // Let the kernel's stack handle these cases and generate appropriate ICMP errors.
@@ -714,9 +720,9 @@ DEFINE_OPTIONAL_BPF_PROG_KVER_RANGE(schedcls, tether_upstream4_ether,
     return do_forward4(skb, ETHER, UPSTREAM, UPDATETIME, KVER_4_14);
 }
 
-// Partial (TCP-only: will not update 'last_used' field) implementations for 4.14+ kernels.
-// These will be loaded only if the above optional ones failed (loading of *these* must succeed
-// for 5.4+, since that is always an R patched kernel).
+// Partial (TCP-only: will not update 'last_used' field) fallback implementations for 4.14+ kernels.
+// When bpf_ktime_get_boot_ns() is unavailable, the optional full-featured programs are skipped
+// prior to load, leaving these fallback programs to be loaded and pinned.
 //
 // [Note: as a result TCP connections will not have their conntrack timeout refreshed, however,
 // since /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_established defaults to 432000 (seconds),

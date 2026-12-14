@@ -16,6 +16,7 @@
 
 package android.net.cts;
 
+import static android.Manifest.permission.CONNECTIVITY_USE_RESTRICTED_NETWORKS;
 import static android.net.DnsResolver.CLASS_IN;
 import static android.net.DnsResolver.FLAG_EMPTY;
 import static android.net.DnsResolver.FLAG_NO_CACHE_LOOKUP;
@@ -27,6 +28,7 @@ import static android.provider.DeviceConfig.NAMESPACE_CONNECTIVITY;
 import static android.system.OsConstants.ETIMEDOUT;
 
 import static com.android.testutils.Cleanup.testAndCleanup;
+import static com.android.testutils.TestPermissionUtil.runAsShell;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -95,6 +97,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @AppModeFull(reason = "WRITE_SECURE_SETTINGS permission can't be granted to instant apps")
 @RunWith(AndroidJUnit4.class)
@@ -114,7 +118,7 @@ public class DnsResolverTest {
     };
 
     static final String TEST_DOMAIN = "www.google.com";
-    static final String TEST_HTTPS_RECORD_DOMAIN = "tls-ech.dev";
+    static final String TEST_HTTPS_RECORD_DOMAIN = "httpsrecordcts.androidtesting.org";
     static final String TEST_NX_DOMAIN = "test1-nx.metric.gstatic.com";
     static final String INVALID_PRIVATE_DNS_SERVER = "invalid.google";
     static final String GOOGLE_PRIVATE_DNS_SERVER = "dns.google";
@@ -177,6 +181,7 @@ public class DnsResolverTest {
     @After
     public void tearDown() throws Exception {
         mCtsNetUtils.restorePrivateDnsSetting();
+        mCM.bindProcessToNetwork(null);
     }
 
     private static void maybeToggleWifiAndCell() throws Exception {
@@ -641,7 +646,7 @@ public class DnsResolverTest {
         @Override
         public void onAnswer(@NonNull List<InetAddress> answerList, int rcode) {
             if (mCancelSignal != null && mCancelSignal.isCanceled()) {
-                mErrorMsg = mMsg + " should not have returned any answers";
+                mErrorMsg = mMsg + ": should not have returned any answers";
                 mLatch.countDown();
                 return;
             }
@@ -655,7 +660,7 @@ public class DnsResolverTest {
 
         @Override
         public void onError(@NonNull DnsResolver.DnsException error) {
-            mErrorMsg = mMsg + error.getMessage();
+            mErrorMsg = mMsg + ": " + error.getMessage();
             mLatch.countDown();
         }
     }
@@ -785,7 +790,7 @@ public class DnsResolverTest {
         }
     }
 
-    static class VerifyCancelHttpsEndpointInfoCallback
+    static class HttpsEndpointInfoCallback
             implements DnsResolver.Callback<HttpsEndpoint> {
         private final CountDownLatch mLatch = new CountDownLatch(1);
         private final String mMsg;
@@ -793,7 +798,7 @@ public class DnsResolverTest {
         private HttpsEndpoint mAnswer;
         private String mErrorMsg = null;
 
-        VerifyCancelHttpsEndpointInfoCallback(
+        HttpsEndpointInfoCallback(
                 @NonNull String msg, @Nullable CancellationSignal cancellationSignal) {
             this.mMsg = msg;
             this.mCancelSignal = cancellationSignal;
@@ -815,16 +820,6 @@ public class DnsResolverTest {
             assertNull(mErrorMsg);
         }
 
-        public void assertHasEchAnswer() throws Exception {
-            assertNotNull(mMsg + ": EchConfigList should not be null",
-                    mAnswer.getHttpsRecords().get(0).getEchConfigList());
-        }
-
-        public void assertHttpsRecordHasOwnerName(String ownerName) throws Exception {
-            assertEquals(mMsg + ": HTTPS record should have owner name", ownerName,
-                    mAnswer.getHttpsRecords().get(0).getOwnerName());
-        }
-
         public void assertHasHttpsAnswer() {
             assertFalse(mMsg + ": HTTPS records should not be empty",
                     mAnswer.getHttpsRecords().isEmpty());
@@ -835,10 +830,47 @@ public class DnsResolverTest {
                     mAnswer.getIpAddresses().isEmpty());
         }
 
+        public void assertHasOwnerName(String ownerName) throws Exception {
+            assertEquals(mMsg + ": HTTPS record should have owner name", ownerName,
+                    mAnswer.getHttpsRecords().get(0).getOwnerName());
+        }
+
+        public void assertHasTargetName(String targetName) throws Exception {
+            assertEquals(mMsg + ": HTTPS record should have target name", targetName,
+                    mAnswer.getHttpsRecords().get(0).getTargetName());
+        }
+
+        public void assertHasPriority(int priority) throws Exception {
+            assertEquals(mMsg + ": HTTPS record should have priority", priority,
+                    mAnswer.getHttpsRecords().get(0).getPriority());
+        }
+
+        public void assertHasPort(int port) throws Exception {
+            assertEquals(mMsg + ": HTTPS record should have port", port,
+                    mAnswer.getHttpsRecords().get(0).getPort());
+        }
+
+        public void assertHasAlpnIds(List<String> alpnIds) throws Exception {
+            assertEquals(mMsg + ": HTTPS record should have ALPN ids", alpnIds,
+                    mAnswer.getHttpsRecords().get(0).getAlpnIds());
+        }
+
+        public void assertHasIpHints(List<InetAddress> ipHints) throws Exception {
+            // The hints are sorted according to RFC 6724, so the order is network-dependent.
+            assertEquals(mMsg + ": HTTPS record should have IP hints",
+                    new ArraySet<>(ipHints),
+                    new ArraySet<>(mAnswer.getHttpsRecords().get(0).getIpAddressHints()));
+        }
+
+        public void assertHasEchConfigList() throws Exception {
+            assertNotNull(mMsg + ": HTTPS record should have ECH config list",
+                    mAnswer.getHttpsRecords().get(0).getEchConfigList());
+        }
+
         @Override
         public void onAnswer(@NonNull HttpsEndpoint answer, int rcode) {
             if (mCancelSignal != null && mCancelSignal.isCanceled()) {
-                mErrorMsg = mMsg + " should not have returned any answers";
+                mErrorMsg = mMsg + ": should not have returned any answers";
                 mLatch.countDown();
                 return;
             }
@@ -850,7 +882,7 @@ public class DnsResolverTest {
 
         @Override
         public void onError(@NonNull DnsResolver.DnsException error) {
-            mErrorMsg = mMsg + " " + error.getMessage();
+            mErrorMsg = mMsg + ": " + error.getMessage();
             mLatch.countDown();
         }
     }
@@ -881,8 +913,8 @@ public class DnsResolverTest {
     private void doTestQueryForHttpsRecord(DnsResolver dns, Executor executor) throws Exception {
         final String msg = "Test query for HTTPS record " + TEST_HTTPS_RECORD_DOMAIN;
         for (Network network : getTestableNetworksAndNull()) {
-            final VerifyCancelHttpsEndpointInfoCallback callback =
-                    new VerifyCancelHttpsEndpointInfoCallback(msg, /* cancellationSignal= */ null);
+            final HttpsEndpointInfoCallback callback =
+                    new HttpsEndpointInfoCallback(msg, /* cancellationSignal= */ null);
             dns.query(network, TEST_HTTPS_RECORD_DOMAIN, FLAG_NO_CACHE_LOOKUP,
                     executor, DnsResolver.HTTPS_QUERY_WAIT_UNTIL_TIMEOUT,
                     /* cancellationSignal= */ null, callback);
@@ -896,11 +928,19 @@ public class DnsResolverTest {
             assertFalse(msg + " returned 0 results", callback.isAnswerEmpty());
             callback.assertHasIpAddressAnswer();
             callback.assertHasHttpsAnswer();
-            callback.assertHttpsRecordHasOwnerName(TEST_HTTPS_RECORD_DOMAIN);
-            // Because of trunk stable flag weirdness, check for the SDK version instead of reading
-            // the Conscrypt platform flag.
+            callback.assertHasOwnerName(TEST_HTTPS_RECORD_DOMAIN);
+            callback.assertHasTargetName("");
+            callback.assertHasPort(443);
+            callback.assertHasAlpnIds(Arrays.asList("h3", "h2", "http/1.1"));
+            List<InetAddress> expectedIpHints =
+                    Arrays.asList(
+                            InetAddress.parseNumericAddress("192.0.2.123"),
+                            InetAddresses.parseNumericAddress("2001:db8::123"));
+            callback.assertHasIpHints(expectedIpHints);
+            // TODO: once flag cleanup for the DNS ECH flag is done, remove the conditional as the
+            // API will instead do an SDK extension check.
             if (SdkUtil.isAtLeast26Q2()) {
-                callback.assertHasEchAnswer();
+                callback.assertHasEchConfigList();
             }
         }
     }
@@ -932,52 +972,68 @@ public class DnsResolverTest {
             if (network == null) continue;
 
             // wait for private DNS setting propagating
-            mCtsNetUtils.awaitPrivateDnsSetting(msg + " wait private DNS setting timeout",
+            mCtsNetUtils.awaitPrivateDnsSetting(msg + ": wait private DNS setting timeout",
                     network, INVALID_PRIVATE_DNS_SERVER, false);
 
+            final AtomicReference<DnsResolver.DnsException> callbackException =
+                    new AtomicReference<>(null);
+            final AtomicBoolean answerReceived = new AtomicBoolean(false);
             final CountDownLatch latch = new CountDownLatch(1);
             final DnsResolver.Callback<List<InetAddress>> errorCallback =
                     new DnsResolver.Callback<List<InetAddress>>() {
                         @Override
                         public void onAnswer(@NonNull List<InetAddress> answerList, int rcode) {
-                            fail(msg + " should not get valid answer");
+                            answerReceived.set(true);
+                            latch.countDown();
                         }
 
                         @Override
                         public void onError(@NonNull DnsResolver.DnsException error) {
-                            assertEquals(DnsResolver.ERROR_SYSTEM, error.code);
-                            assertEquals(ETIMEDOUT, ((ErrnoException) error.getCause()).errno);
+                            callbackException.set(error);
                             latch.countDown();
                         }
                     };
             // Private DNS strict mode with invalid DNS server is set
             // Expect no valid answer returned but ErrnoException with ETIMEDOUT
-            mDns.query(network, TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP, mExecutor, null, errorCallback);
+            runAsShell(CONNECTIVITY_USE_RESTRICTED_NETWORKS, () -> {
+                mDns.query(network, TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP,
+                        mExecutor, null, errorCallback);
+                assertTrue(msg + ": invalid server. No error after " + TIMEOUT_MS + "ms.",
+                        latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            });
 
-            assertTrue(msg + " invalid server round. No response after " + TIMEOUT_MS + "ms.",
-                    latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            assertFalse(msg + " should not get valid answer", answerReceived.get());
+            final DnsResolver.DnsException dnsException = callbackException.get();
+            assertNotNull(msg + ": expected a timeout", dnsException);
+            assertEquals(msg + ": invalid exception code", DnsResolver.ERROR_SYSTEM,
+                    dnsException.code);
+            assertEquals(msg + ": invalid exception cause", ETIMEDOUT,
+                    ((ErrnoException) dnsException.getCause()).errno);
 
             final InetAddressCallback callback =
                     new InetAddressCallback(msg, null);
             // Bypass privateDns, expect query works fine
-            mDns.query(network.getPrivateDnsBypassingCopy(),
-                    TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP, mExecutor, null, callback);
-
-            assertTrue(msg + " bypass private DNS round. No answer after " + TIMEOUT_MS + "ms.",
-                    callback.waitForAnswer());
+            runAsShell(CONNECTIVITY_USE_RESTRICTED_NETWORKS, () -> {
+                mDns.query(network.getPrivateDnsBypassingCopy(),
+                        TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP, mExecutor, null, callback);
+                assertTrue(msg + " with bypass private DNS: no answer after " + TIMEOUT_MS + "ms.",
+                        callback.waitForAnswer());
+            });
             callback.assertNoError();
             assertTrue(msg + " returned 0 results", !callback.isAnswerEmpty());
+
 
             // To ensure private DNS bypass still work even if passing null network.
             // Bind process network with a private DNS bypassable network.
             mCM.bindProcessToNetwork(network.getPrivateDnsBypassingCopy());
             final InetAddressCallback callbackWithNullNetwork =
                     new InetAddressCallback(msg + " with null network ", null);
-            mDns.query(null,
-                    TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP, mExecutor, null, callbackWithNullNetwork);
-
-            assertTrue(msg + " with null network bypass private DNS round. No answer after " +
-                    TIMEOUT_MS + "ms.", callbackWithNullNetwork.waitForAnswer());
+            runAsShell(CONNECTIVITY_USE_RESTRICTED_NETWORKS, () -> {
+                mDns.query(null, TEST_DOMAIN, FLAG_NO_CACHE_LOOKUP,
+                        mExecutor, null, callbackWithNullNetwork);
+                assertTrue(msg + " with null network and bypass private DNS. No answer after "
+                        + TIMEOUT_MS + "ms.", callbackWithNullNetwork.waitForAnswer());
+            });
             callbackWithNullNetwork.assertNoError();
             assertTrue(msg + " with null network returned 0 results",
                     !callbackWithNullNetwork.isAnswerEmpty());

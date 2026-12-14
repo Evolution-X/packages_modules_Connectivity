@@ -19,12 +19,14 @@ package com.android.testutils.connectivitypreparer
 import android.Manifest.permission.NETWORK_SETTINGS
 import android.content.pm.PackageManager.FEATURE_TELEPHONY
 import android.content.pm.PackageManager.FEATURE_WIFI
+import android.net.ConnectivityManager
 import android.net.InetAddresses.parseNumericAddress
 import android.net.Network
 import android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET
 import android.net.NetworkCapabilities.TRANSPORT_WIFI
 import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
+import android.os.SystemClock
 import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -39,15 +41,17 @@ import com.android.testutils.TestableNetworkCallback.Event.Available
 import com.android.testutils.TestableNetworkCallback.Event.CapabilitiesChanged
 import com.android.testutils.TestableNetworkCallback.Event.LinkPropertiesChanged
 import com.android.testutils.TestableNetworkCallback.Event.Lost
+import com.android.testutils.loggingTime
 import com.android.testutils.runAsShell
 import com.android.testutils.tryTest
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.util.Random
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 import kotlin.test.fail
 import org.junit.Rule
 import org.junit.Test
@@ -56,13 +60,14 @@ import org.junit.runner.RunWith
 private const val QUIC_SOCKET_TIMEOUT_MS = 5_000
 private const val QUIC_RETRY_COUNT = 5
 private const val DISCONNECT_CHECK_TIMEOUT_MS = 10_000L
+private const val DATA_CONNECTIVITY_TIMEOUT_MS = 45_000L
 
 @RunWith(AndroidJUnit4::class)
 class ConnectivityCheckTest {
     @get:Rule
     val networkCallbackRule = AutoReleaseNetworkCallbackRule()
 
-    private val logTag = ConnectivityCheckTest::class.simpleName
+    private val logTag = ConnectivityCheckTest::class.simpleName!!
     private val context by lazy { InstrumentationRegistry.getInstrumentation().context }
     private val pm by lazy { context.packageManager }
     private val connectUtil by lazy { ConnectUtil(context) }
@@ -76,7 +81,14 @@ class ConnectivityCheckTest {
     @Test
     fun testCheckWifiSetup() {
         if (!pm.hasSystemFeature(FEATURE_WIFI)) return
+        var lastTime = SystemClock.elapsedRealtime()
+        fun reportTime(msg: String) {
+            val now = SystemClock.elapsedRealtime()
+            Log.d(logTag, "$msg : ${now - lastTime}ms")
+            lastTime = now
+        }
         connectUtil.ensureWifiValidated()
+        reportTime("Ensured wifi validated")
 
         val (wifiNetwork, wifiSsid, cb) = runAsShell(NETWORK_SETTINGS) {
             val cb = networkCallbackRule.requestNetwork(
@@ -86,6 +98,7 @@ class ConnectivityCheckTest {
                     .build()
             )
             val capChanged = cb.eventuallyExpect<CapabilitiesChanged>()
+            reportTime("Waited for CapsChanged")
             val network = capChanged.network
             val ssid = capChanged.caps.ssid
             assertFalse(ssid.isNullOrEmpty(), "No SSID for wifi network $network")
@@ -104,6 +117,9 @@ class ConnectivityCheckTest {
                     ipv4Reachable && (ipv6Unsupported(ssid) || ipv6Reachable)
                 }
             }
+            reportTime("Waited for LP changed")
+            // CB no longer used, so stop printing every change to logcat
+            networkCallbackRule.unregisterNetworkCallback(cb)
             assertNotNull(
                 lpChange,
                 "Wifi network $network needs an IPv4 address and default route" +
@@ -118,8 +134,10 @@ class ConnectivityCheckTest {
         }
 
         checkQuic(wifiNetwork, cb, netLabel = "SSID $wifiSsid", ipv6 = false)
+        reportTime("Checked Quic V4")
         if (!ipv6Unsupported(wifiSsid)) {
             checkQuic(wifiNetwork, cb, netLabel = "SSID $wifiSsid", ipv6 = true)
+            reportTime("Checked Quic V6")
         }
     }
 
@@ -138,7 +156,9 @@ class ConnectivityCheckTest {
     ) {
         // Same endpoint as used in MultinetworkApiTest in CTS
         val hostname = "connectivitycheck.android.com"
-        val targetAddrs = network.getAllByName(hostname)
+        val targetAddrs = loggingTime("Resolving $hostname", logTag) {
+            network.getAllByName(hostname)
+        }
         val bindAddr = if (ipv6) IPV6_ADDR_ANY else IPV4_ADDR_ANY
         if (targetAddrs.isEmpty()) {
             Log.d(logTag, "No addresses found for $hostname")
@@ -167,8 +187,18 @@ class ConnectivityCheckTest {
                 0x00,
             ) + ByteArray(1185) // Ensure the packet is 1200 bytes long
             val targetAddr = targetAddrs.firstOrNull { it.javaClass == bindAddr.javaClass }
-                ?: fail("No ${bindAddr.javaClass} found for $hostname " +
-                        "(got ${targetAddrs.joinToString()})")
+            if (null == targetAddr) {
+                val lp = context.getSystemService(ConnectivityManager::class.java)
+                    .getLinkProperties(network)
+                val addrDescription = when (bindAddr) {
+                    is Inet4Address -> "v4 family address"
+                    is Inet6Address -> "v6 family address"
+                    else -> bindAddr.javaClass.toString()
+                }
+                fail("On resolving hostname \"$hostname\" : could not find a $addrDescription" +
+                        " on network $network with LinkProperties $lp." +
+                        " Got [${targetAddrs.joinToString()}]")
+            }
             repeat(QUIC_RETRY_COUNT) { i ->
                 socket.send(DatagramPacket(quicData, quicData.size, targetAddr, 443))
 
@@ -237,13 +267,24 @@ class ConnectivityCheckTest {
                     commonError
             )
         }
-        assertTrue(
-            tm.isDataConnectivityPossible,
-            "The device has a SIM card, but it does not supports data connectivity. " +
-            "Check the data plan, and verify that mobile data is working. " + commonError
-        )
+        waitForDataConnectivityPossible(tm, commonError)
         connectUtil.withValidatedCellularNetwork { network, cb ->
             checkQuic(network, cb, netLabel = "cellular", ipv6 = false)
         }
+    }
+
+    private fun waitForDataConnectivityPossible(
+        tm: TelephonyManager,
+        commonError: String,
+    ) {
+        val endTime = SystemClock.elapsedRealtime() + DATA_CONNECTIVITY_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < endTime) {
+            if (tm.isDataConnectivityPossible) return
+            Thread.sleep(100)
+        }
+        fail(
+            "The device has a SIM card, but it does not supports data connectivity. " +
+            "Check the data plan, and verify that mobile data is working. " + commonError
+        )
     }
 }

@@ -39,11 +39,11 @@ import android.os.UserHandle;
 import android.os.UserManager;
 import android.text.TextUtils;
 import android.util.ArraySet;
+import android.util.IndentingPrintWriter;
 import android.util.SparseArray;
 import android.util.SparseLongArray;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.net.module.util.CollectionUtils;
 import com.android.net.module.util.HandlerUtils;
 import com.android.net.module.util.SharedLog;
@@ -397,6 +397,7 @@ public class AppOptInDefaultNetworkController {
      */
     public void onPackageAdded(@NonNull final String packageName, final int uid) {
         HandlerUtils.ensureRunningOnHandlerThread(mConnectivityServiceHandler);
+        if (uid < 0) return;
         if (addSatelliteDataOptInUid(getPackageManagerForUid(uid), packageName, uid)) {
             reportAppOptInDefaultNetworkPolicies();
         }
@@ -458,6 +459,7 @@ public class AppOptInDefaultNetworkController {
      */
     public void onPackageRemoved(@NonNull final String packageName, final int uid) {
         HandlerUtils.ensureRunningOnHandlerThread(mConnectivityServiceHandler);
+        if (uid < 0) return;
 
         // Scan for all apps sharing the same uid.
         final PackageManager pmForUser = getPackageManagerForUid(uid);

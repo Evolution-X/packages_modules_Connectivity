@@ -61,9 +61,7 @@ java_defaults {
     min_sdk_version: "31",
     srcs: [
         ":framework-connectivity-sources",
-        ":net-utils-framework-common-srcs",
         ":framework-connectivity-api-shared-srcs",
-        ":statslog-framework-connectivity-java-gen",
     ],
     aidl: {
         generate_get_transaction_name: true,
@@ -89,6 +87,7 @@ java_defaults {
         "framework-wifi.stubs.module_lib",
     ],
     static_libs: [
+        "statslog-framework-connectivity",
         "com.android.net.flags-aconfig-java-deprecated",
         "com.android.tethering.flags-aconfig-java",
         "android.net.platform.flags-aconfig-java-export",
@@ -99,7 +98,6 @@ java_defaults {
         "modules-utils-backgroundthread",
         "modules-utils-build",
         "modules-utils-preconditions",
-        "networksecurity_flags_java_lib",
         "framework-connectivity-javastream-protos",
     ],
     impl_only_static_libs: [
@@ -207,18 +205,20 @@ java_sdk_library {
         trace_references_from: [
             "service-connectivity",
             "framework-connectivity-t",
+            "framework-connectivity-b",
         ],
         optimize: false,
         obfuscate: false,
         protect_api_surface: true,
         include: "r8_include_list.txt",
-        proguard_compatibility: false,
     },
     // R8 runs in --release mode by default, which strips local variable debug info.
-    // We override this to preserve debugging capabilities, as the impact of
-    // losing this data was not evaluated during the initial R8 integration.
-    // TODO(b/478801159): Investigate whether `--debug` is needed.
-    dxflags: ["--debug"],
+    // We override this by default to preserve debugging capabilities, but allow
+    // disabling it via RELEASE_CONNECTIVITY_DISABLE_R8_DEBUG_INFO flag.
+    dxflags: select(release_flag("RELEASE_CONNECTIVITY_DISABLE_R8_DEBUG_INFO"), {
+        true: [],
+        default: ["--debug"],
+    }),
     installable: true,
     // Depending on `framework-connectivity-post-jarjar` directly is complicated because the
     // sources used to generate the stubs must be propagated correctly to this module. Hence, this
@@ -227,6 +227,7 @@ java_sdk_library {
     jarjar_rules: ":framework-connectivity-jarjar-rules",
     permitted_packages: ["android.net"],
     impl_library_visibility: [
+        "//packages/modules/Connectivity/Tethering",
         "//packages/modules/Connectivity/Tethering/apex",
         // In preparation for future move
         "//packages/modules/Connectivity/apex",
@@ -271,8 +272,6 @@ java_sdk_library {
     aconfig_declarations: [
         "com.android.net.flags-aconfig-deprecated",
         "com.android.tethering.flags-aconfig",
-        "com.android.net.http.flags-aconfig",
-        "com.android.networksecurity.flags-aconfig",
     ],
 }
 
@@ -288,15 +287,10 @@ cc_library_shared {
         "-Wall",
         "-Werror",
         "-Wno-unused-parameter",
-        // Don't warn about S API usage even with
-        // min_sdk 30: the library is only loaded
-        // on S+ devices
-        "-Wno-unguarded-availability",
         "-Wthread-safety",
     ],
     srcs: [
         "jni/android_net_NetworkUtils.cpp",
-        "jni/onload.cpp",
     ],
     shared_libs: [
         "libandroid",
@@ -341,8 +335,10 @@ java_genrule {
         ":connectivity-hiddenapi-files",
         ":framework-connectivity-pre-jarjar{.jar}",
         ":framework-connectivity-t-pre-jarjar{.jar}",
+        ":framework-connectivity-b-pre-jarjar{.jar}",
         ":framework-connectivity.stubs.module_lib{.jar}",
         ":framework-connectivity-t.stubs.module_lib{.jar}",
+        ":framework-connectivity-b.stubs.module_lib{.jar}",
         "jarjar-excludes.txt",
     ],
     tools: [
@@ -352,9 +348,11 @@ java_genrule {
     cmd: "$(location jarjar-rules-generator) " +
         "$(location :framework-connectivity-pre-jarjar{.jar}) " +
         "$(location :framework-connectivity-t-pre-jarjar{.jar}) " +
+        "$(location :framework-connectivity-b-pre-jarjar{.jar}) " +
         "--prefix android.net.connectivity " +
         "--apistubs $(location :framework-connectivity.stubs.module_lib{.jar}) " +
         "--apistubs $(location :framework-connectivity-t.stubs.module_lib{.jar}) " +
+        "--apistubs $(location :framework-connectivity-b.stubs.module_lib{.jar}) " +
         // Make a ":"-separated list. There will be an extra ":" but empty items are ignored.
         "--unsupportedapi $$(printf ':%s' $(locations :connectivity-hiddenapi-files)) " +
         "--excludes $(location jarjar-excludes.txt) " +
@@ -363,6 +361,8 @@ java_genrule {
         "//packages/modules/Connectivity/framework:__subpackages__",
         "//packages/modules/Connectivity/framework-t:__subpackages__",
         "//packages/modules/Connectivity/service",
+        "//packages/modules/Connectivity/Tethering",
+        "//packages/modules/Connectivity/Vcn:__subpackages__",
     ],
 }
 
@@ -376,6 +376,7 @@ java_library {
     sdk_version: "module_current",
     libs: [
         "androidx.annotation_annotation",
+        "framework-annotations-lib",
         "framework-connectivity-pre-jarjar",
     ],
     jarjar_rules: ":framework-connectivity-jarjar-rules",

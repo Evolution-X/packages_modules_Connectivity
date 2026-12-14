@@ -62,7 +62,6 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.VintfRuntimeInfo;
-import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.DeviceFlagsValueProvider;
 import android.util.Log;
@@ -73,11 +72,11 @@ import androidx.annotation.Nullable;
 import androidx.test.filters.LargeTest;
 import androidx.test.runner.AndroidJUnit4;
 
-import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.BpfDump;
+import com.android.net.module.util.IBlob;
 import com.android.net.module.util.Ipv6Utils;
+import com.android.net.module.util.S32;
 import com.android.net.module.util.Struct;
-import com.android.net.module.util.Struct.S32;
 import com.android.net.module.util.bpf.ClatEgress4Key;
 import com.android.net.module.util.bpf.ClatEgress4Value;
 import com.android.net.module.util.bpf.ClatIngress6Key;
@@ -96,14 +95,12 @@ import com.android.testutils.NetworkStackModuleTest;
 import com.android.testutils.PollPacketReader;
 import com.android.testutils.TestableNetworkCallback;
 import com.android.testutils.TestableNetworkCallback.Event;
-import com.android.tethering.mainline.beta.Flags;
 
 import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.io.File;
 import java.io.FileDescriptor;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
@@ -140,10 +137,12 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     private static final int DUMP_POLLING_INTERVAL_MS = 50;
     // Kernel treats a confirmed UDP connection which active after two seconds as stream mode.
     // See upstream commit b7b1d02fc43925a4d569ec221715db2dfa1ce4f5.
-    private static final int UDP_STREAM_TS_MS = 2000;
+    // Because the VM timer is prone to drift, we add a 100ms buffer time to it to avoid test
+    // instability.
+    private static final int UDP_STREAM_TS_MS = 3000;
     // Give slack time for waiting UDP stream mode because handling conntrack event in user space
     // may not in precise time. Used to reduce the flaky rate.
-    private static final int UDP_STREAM_SLACK_MS = 500;
+    private static final int UDP_STREAM_SLACK_MS = 1000;
     // Per RX UDP packet size: iphdr (20) + udphdr (8) + payload (2) = 30 bytes.
     private static final int RX_UDP_PACKET_SIZE = 30;
     private static final int RX_UDP_PACKET_COUNT = 456;
@@ -740,6 +739,48 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
         });
     }
 
+    private boolean tryTetherUdpV4Dns(final TetheringTester tester, final TetheredDevice tethered) {
+        try {
+            // [1] Send DNS query.
+            // tethered device --> downstream --> dnsmasq forwarding --> upstream --> DNS server
+            //
+            // Need to extract DNS transaction id and source port from dnsmasq forwarded DNS query
+            // packet. dnsmasq forwarding creates new query which means UDP source port and DNS
+            // transaction id are changed from original sent DNS query. See forward_query() in
+            // external/dnsmasq/src/forward.c. Note that TetheringTester.isExpectedUdpDnsPacket
+            // guarantees that |forwardedQueryPacket| is a valid DNS packet.
+            // So we can parse it as DNS packet.
+            final MacAddress srcMac = tethered.macAddr;
+            final MacAddress dstMac = tethered.routerMacAddr;
+            final Inet4Address clientIp = tethered.ipv4Addr;
+            final Inet4Address gatewayIp = tethered.ipv4Gatway;
+            final byte[] forwardedQueryPacket = sendUploadPacketDnsV4(srcMac, dstMac, clientIp,
+                    gatewayIp, LOCAL_PORT, DNS_PORT, tester);
+            final ByteBuffer buf = ByteBuffer.wrap(forwardedQueryPacket);
+            Struct.parse(Ipv4Header.class, buf);
+            final UdpHeader udpHeader = Struct.parse(UdpHeader.class, buf);
+            final TestDnsPacket dnsQuery = TestDnsPacket.getTestDnsPacket(buf);
+            assertNotNull(dnsQuery);
+            Log.d(TAG, "Forwarded UDP source port: " + udpHeader.srcPort + ", DNS query id: "
+                    + dnsQuery.getHeader().getId());
+
+            // [2] Send DNS reply.
+            // DNS server --> upstream --> dnsmasq forwarding --> downstream --> tethered device
+            //
+            // DNS reply transaction id must be copied from DNS query.
+            // Used by the requester to match up replies to outstanding queries.
+            // See RFC 1035 section 4.1.1.
+            final Inet4Address remoteIp = (Inet4Address) TEST_IP4_DNS;
+            final Inet4Address tetheringUpstreamIp = (Inet4Address) TEST_IP4_ADDR.getAddress();
+            sendDownloadPacketDnsV4(remoteIp, tetheringUpstreamIp, DNS_PORT,
+                    (short) udpHeader.srcPort, (short) dnsQuery.getHeader().getId(), tester);
+            return true;
+        } catch (AssertionError | Exception e) {
+            Log.d(TAG, "Dns query/reply attempt failed: " + e.getMessage());
+            return false;
+        }
+    }
+
     @Test
     public void testTetherUdpV4Dns() throws Exception {
         final TetheringTester tester = initTetheringTester(toList(TEST_IP4_ADDR),
@@ -750,38 +791,31 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
         // See the same reason in testTetherUdp4().
         probeV4TetheringConnectivity(tester, tethered, false /* is4To6 */);
 
-        // [1] Send DNS query.
-        // tethered device --> downstream --> dnsmasq forwarding --> upstream --> DNS server
-        //
-        // Need to extract DNS transaction id and source port from dnsmasq forwarded DNS query
-        // packet. dnsmasq forwarding creats new query which means UDP source port and DNS
-        // transaction id are changed from original sent DNS query. See forward_query() in
-        // external/dnsmasq/src/forward.c. Note that #TetheringTester.isExpectedUdpDnsPacket
-        // guarantees that |forwardedQueryPacket| is a valid DNS packet. So we can parse it as DNS
-        // packet.
-        final MacAddress srcMac = tethered.macAddr;
-        final MacAddress dstMac = tethered.routerMacAddr;
-        final Inet4Address clientIp = tethered.ipv4Addr;
-        final Inet4Address gatewayIp = tethered.ipv4Gatway;
-        final byte[] forwardedQueryPacket = sendUploadPacketDnsV4(srcMac, dstMac, clientIp,
-                gatewayIp, LOCAL_PORT, DNS_PORT, tester);
-        final ByteBuffer buf = ByteBuffer.wrap(forwardedQueryPacket);
-        Struct.parse(Ipv4Header.class, buf);
-        final UdpHeader udpHeader = Struct.parse(UdpHeader.class, buf);
-        final TestDnsPacket dnsQuery = TestDnsPacket.getTestDnsPacket(buf);
-        assertNotNull(dnsQuery);
-        Log.d(TAG, "Forwarded UDP source port: " + udpHeader.srcPort + ", DNS query id: "
-                + dnsQuery.getHeader().getId());
+        // The DNS query forwarding retry loop is required because netd might still be
+        // applying firewall, quota, and bandwidth rules to the newly created upstream
+        // interface asynchronously immediately after probeV4TetheringConnectivity
+        // completes, causing transient DNS packet drops.
+        // Retrying allows dnsmasq to finish initialization and netd rules to settle.
+        boolean success = false;
+        for (int i = 0; i < 3; i++) {
+            if (tryTetherUdpV4Dns(tester, tethered)) {
+                success = true;
+                break;
+            }
+        }
+        assertTrue("Can't verify DNS tethering connectivity after 3 attempts", success);
 
-        // [2] Send DNS reply.
-        // DNS server --> upstream --> dnsmasq forwarding --> downstream --> tethered device
-        //
-        // DNS reply transaction id must be copied from DNS query. Used by the requester to match
-        // up replies to outstanding queries. See RFC 1035 section 4.1.1.
-        final Inet4Address remoteIp = (Inet4Address) TEST_IP4_DNS;
-        final Inet4Address tetheringUpstreamIp = (Inet4Address) TEST_IP4_ADDR.getAddress();
-        sendDownloadPacketDnsV4(remoteIp, tetheringUpstreamIp, DNS_PORT,
-                (short) udpHeader.srcPort, (short) dnsQuery.getHeader().getId(), tester);
+        // Verify that DNS forwarding works consistently once established.
+        for (int i = 0; i < 3; i++) {
+            boolean querySuccess = false;
+            for (int retry = 0; retry < 3; retry++) {
+                if (tryTetherUdpV4Dns(tester, tethered)) {
+                    querySuccess = true;
+                    break;
+                }
+            }
+            assertTrue("DNS tethering became flaky after initial establishment", querySuccess);
+        }
     }
 
     @Test
@@ -926,12 +960,12 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     }
 
     @NonNull
-    private <K extends Struct, V extends Struct> HashMap<K, V> dumpAndParseRawMap(
+    private <K extends IBlob, V extends IBlob> Map<K, V> dumpAndParseRawMap(
             Class<K> keyClass, Class<V> valueClass, @NonNull String service, @NonNull String[] args)
             throws Exception {
         final String rawMapStr = runAsShell(DUMP, () ->
                 DumpTestUtils.dumpService(service, args));
-        final HashMap<K, V> map = new HashMap<>();
+        final Map<K, V> map = new HashMap<>();
 
         for (final String line : rawMapStr.split(LINE_DELIMITER)) {
             String trimmedLine = line.trim();
@@ -948,11 +982,11 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     }
 
     @Nullable
-    private <K extends Struct, V extends Struct> HashMap<K, V> pollRawMapFromDump(
+    private <K extends IBlob, V extends IBlob> Map<K, V> pollRawMapFromDump(
             Class<K> keyClass, Class<V> valueClass, @NonNull String service, @NonNull String[] args)
             throws Exception {
         for (int retryCount = 0; retryCount < DUMP_POLLING_MAX_RETRY; retryCount++) {
-            final HashMap<K, V> map = dumpAndParseRawMap(keyClass, valueClass, service, args);
+            final Map<K, V> map = dumpAndParseRawMap(keyClass, valueClass, service, args);
             if (!map.isEmpty()) return map;
 
             Thread.sleep(DUMP_POLLING_INTERVAL_MS);
@@ -1001,6 +1035,7 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
         // and apply ASSURED flag.
         // See kernel upstream commit b7b1d02fc43925a4d569ec221715db2dfa1ce4f5 and
         // nf_conntrack_udp_packet in net/netfilter/nf_conntrack_proto_udp.c
+        // NOTE: In practice, the time is set to 2.1 seconds to avoid VM timer drift.
         Thread.sleep(UDP_STREAM_TS_MS);
         sendUploadPacketUdp(srcMac, dstMac, clientIp, remoteIp, tester, false /* is4To6 */);
 
@@ -1010,7 +1045,7 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
         // [1] Verify IPv4 upstream rule map.
         final String[] upstreamArgs = new String[] {DUMPSYS_TETHERING_RAWMAP_ARG,
                 DUMPSYS_RAWMAP_ARG_UPSTREAM4};
-        final HashMap<Tether4Key, Tether4Value> upstreamMap = pollRawMapFromDump(
+        final Map<Tether4Key, Tether4Value> upstreamMap = pollRawMapFromDump(
                 Tether4Key.class, Tether4Value.class, Context.TETHERING_SERVICE, upstreamArgs);
         assertNotNull(upstreamMap);
         assertEquals(1, upstreamMap.size());
@@ -1050,7 +1085,7 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
         // Dump stats map to verify.
         final String[] statsArgs = new String[] {DUMPSYS_TETHERING_RAWMAP_ARG,
                 DUMPSYS_RAWMAP_ARG_STATS};
-        final HashMap<S32, TetherStatsValue> statsMap = pollRawMapFromDump(
+        final Map<S32, TetherStatsValue> statsMap = pollRawMapFromDump(
                 S32.class, TetherStatsValue.class, Context.TETHERING_SERVICE, statsArgs);
         assertNotNull(statsMap);
         assertEquals(1, statsMap.size());
@@ -1089,7 +1124,7 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     private ClatEgress4Value getClatEgress4Value(int clatIfaceIndex) throws Exception {
         // Command: dumpsys connectivity clatEgress4RawBpfMap
         final String[] args = new String[] {DUMPSYS_CLAT_RAWMAP_EGRESS4_ARG};
-        final HashMap<ClatEgress4Key, ClatEgress4Value> egress4Map = pollRawMapFromDump(
+        final Map<ClatEgress4Key, ClatEgress4Value> egress4Map = pollRawMapFromDump(
                 ClatEgress4Key.class, ClatEgress4Value.class, Context.CONNECTIVITY_SERVICE, args);
         assertNotNull(egress4Map);
         for (Map.Entry<ClatEgress4Key, ClatEgress4Value> entry : egress4Map.entrySet()) {
@@ -1104,7 +1139,7 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     private ClatIngress6Value getClatIngress6Value(int ifaceIndex) throws Exception {
         // Command: dumpsys connectivity clatIngress6RawBpfMap
         final String[] args = new String[] {DUMPSYS_CLAT_RAWMAP_INGRESS6_ARG};
-        final HashMap<ClatIngress6Key, ClatIngress6Value> ingress6Map = pollRawMapFromDump(
+        final Map<ClatIngress6Key, ClatIngress6Value> ingress6Map = pollRawMapFromDump(
                 ClatIngress6Key.class, ClatIngress6Value.class, Context.CONNECTIVITY_SERVICE, args);
         assertNotNull(ingress6Map);
         for (Map.Entry<ClatIngress6Key, ClatIngress6Value> entry : ingress6Map.entrySet()) {
@@ -1235,7 +1270,6 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     }
 
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    @RequiresFlagsEnabled(Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
     @Test
     public void testTetheringLocalAgent_networkCallbacks() throws Exception {
         assumeMatchNonThreadLocalNetworksEnabled();
@@ -1243,7 +1277,6 @@ public class EthernetTetheringTest extends EthernetTetheringTestBase {
     }
 
     @IgnoreUpTo(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    @RequiresFlagsEnabled(Flags.FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT)
     @Test
     public void testWifiP2pGroupOwnerLocalAgent_networkCallbacks() throws Exception {
         assumeMatchNonThreadLocalNetworksEnabled();

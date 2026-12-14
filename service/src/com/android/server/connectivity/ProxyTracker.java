@@ -21,6 +21,7 @@ import static android.net.ConnectivitySettingsManager.GLOBAL_HTTP_PROXY_PAC;
 import static android.net.ConnectivitySettingsManager.GLOBAL_HTTP_PROXY_PORT;
 import static android.provider.Settings.Global.HTTP_PROXY;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.ContentResolver;
@@ -29,14 +30,17 @@ import android.content.Intent;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.PacProxyManager;
+import android.net.ProfileProxyConfig;
 import android.net.Proxy;
 import android.net.ProxyInfo;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 import android.util.Pair;
 
@@ -48,9 +52,8 @@ import java.util.Objects;
 
 /**
  * A class to handle proxy for ConnectivityService.
- *
- * @hide
  */
+@Hide
 public class ProxyTracker implements IProxyTracker {
     private static final String TAG = ProxyTracker.class.getSimpleName();
     private static final boolean DBG = true;
@@ -318,10 +321,7 @@ public class ProxyTracker implements IProxyTracker {
     @Override
     public void setGlobalProxy(@Nullable ProxyInfo proxyInfo) {
         synchronized (mProxyLock) {
-            // ProxyInfo#equals is not commutative :( and is public API, so it can't be fixed.
-            if (proxyInfo == mGlobalProxy) return;
-            if (proxyInfo != null && proxyInfo.equals(mGlobalProxy)) return;
-            if (mGlobalProxy != null && mGlobalProxy.equals(proxyInfo)) return;
+            if (Objects.equals(proxyInfo, mGlobalProxy)) return;
 
             final String host;
             final int port;
@@ -457,5 +457,38 @@ public class ProxyTracker implements IProxyTracker {
             // about it yet, then it will be patched in when it learns about it.
             lp.setHttpProxy(defaultProxy);
         }
+    }
+
+    @Override
+    @Nullable
+    public IBinder getMultiPacServiceBinder() {
+        throw new UnsupportedOperationException(
+                "getMultiPacServiceBinder is not supported in the legacy ProxyTracker");
+    }
+
+    @Override
+    public void setProfileProxyConfig(@NonNull UserHandle profile,
+            @Nullable ProfileProxyConfig proxyConfig) {
+        throw new UnsupportedOperationException(
+                "setProfileProxyConfig is not supported in the legacy ProxyTracker");
+    }
+
+    @Override
+    public void dump(@NonNull IndentingPrintWriter pw) {
+        pw.println("ProxyTracker:");
+        pw.increaseIndent();
+        synchronized (mProxyLock) {
+            pw.println("Global proxy: " + (mGlobalProxy != null ? mGlobalProxy : "none"));
+            pw.println("Default proxy: " + (mDefaultProxy != null ? mDefaultProxy : "none"));
+        }
+        pw.decreaseIndent();
+    }
+
+    @Override
+    @Nullable
+    public ProxyInfo getProxyForUid(int uid) {
+        // The legacy ProxyTracker returns the global proxy if configured, since it does not support
+        // profile-specific proxy configurations.
+        return getGlobalProxy();
     }
 }

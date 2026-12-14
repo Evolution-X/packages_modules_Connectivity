@@ -17,6 +17,7 @@
 package com.android.server.net.integrationtests
 
 import android.Manifest.permission
+import android.app.AppOpsManager
 import android.app.usage.NetworkStatsManager
 import android.content.ComponentName
 import android.content.Context
@@ -26,8 +27,6 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Resources
-import android.net.CaptivePortalData.CAPTIVE_PORTAL_DATA_SOURCE_CAPPORT_WITH_CUSTOM_TABS_OPTIN
-import android.net.CaptivePortalData.CAPTIVE_PORTAL_DATA_SOURCE_OTHER
 import android.net.ConnectivityManager
 import android.net.IDnsResolver
 import android.net.INetd
@@ -41,6 +40,7 @@ import android.net.NetworkRequest
 import android.net.TestNetworkStackClient
 import android.net.Uri
 import android.net.metrics.IpConnectivityLog
+import android.net.resolv.unstable.IDnsResolverUnstable
 import android.os.ConditionVariable
 import android.os.Handler
 import android.os.HandlerThread
@@ -200,6 +200,10 @@ class ConnectivityServiceIntegrationTest {
         doReturn(UserHandle.ALL).`when`(asUserCtx).user
         doReturn(asUserCtx).`when`(context).createContextAsUser(eq(UserHandle.ALL), anyInt())
         doNothing().`when`(context).sendStickyBroadcast(any(), any())
+        doNothing().`when`(context).sendBroadcast(any())
+        doNothing().`when`(context).sendBroadcastAsUser(any(), any())
+        doNothing().`when`(context).sendOrderedBroadcastAsUser(any(), any(), any(), any(), any(),
+                anyInt(), any(), any())
         doReturn(Context.SYSTEM_CONFIG_SERVICE).`when`(context)
                 .getSystemServiceName(SystemConfigManager::class.java)
         doReturn(systemConfigManager).`when`(context)
@@ -231,6 +235,11 @@ class ConnectivityServiceIntegrationTest {
         networkStackClient = TestNetworkStackClient(realContext)
         networkStackClient.start()
 
+		val resUnstable = mock(IBinder::class.java)
+		doReturn(resUnstable).`when`(dnsResolver).getUnstableInterface()
+		doReturn(mock(IDnsResolverUnstable::class.java)).`when`(resUnstable)
+		        .queryLocalInterface(anyString())
+
         service = runAsShell(permission.OBSERVE_GRANT_REVOKE_PERMISSIONS) {
             TestConnectivityService(TestDependencies())
         }
@@ -247,7 +256,7 @@ class ConnectivityServiceIntegrationTest {
         log,
         netd,
         deps,
-        PermissionMonitorDependencies()
+        PermissionMonitor.Dependencies()
     )
 
     private inner class TestDependencies : ConnectivityService.Dependencies() {
@@ -271,12 +280,12 @@ class ConnectivityServiceIntegrationTest {
                     doReturn(PERMISSION_INTERNET).`when`(it).getNetPermForUid(anyInt())
                 }
         override fun getLocalNetEventListener(
-            context: Context?,
-            looper: Looper?,
-            metricsEnabled: Boolean,
-            noteOpsEnabled: Boolean
+            packageManager: PackageManager?,
+            appOpsManager: AppOpsManager?,
+            looper: Looper?
         ) = mock(LocalNetEventListener::class.java)
         override fun isChangeEnabled(changeId: Long, uid: Int) = true
+        override fun initLoopbackEventConsumer() {}
 
         override fun makeMultinetworkPolicyTracker(
             c: Context,
@@ -328,19 +337,15 @@ class ConnectivityServiceIntegrationTest {
         override fun makeL2capNetworkProvider(context: Context) = null
     }
 
-    private inner class PermissionMonitorDependencies : PermissionMonitor.Dependencies() {
-        override fun isOptedInToLocalNetworkRestrictions(uid: Int) = false
-    }
-
     @After
     fun tearDown() {
-        nsInstrumentation.clearAllState()
         ConnectivityResources.setResourcesContextForTest(null)
         handlerThreads.forEach {
             it.quitSafely()
             it.join()
         }
         handlerThreads.clear()
+        nsInstrumentation.clearAllState()
     }
 
     @Test
@@ -380,44 +385,8 @@ class ConnectivityServiceIntegrationTest {
         }
     }
 
-    private fun getModuleVersion(): Long {
-        val captivePortalActivity = Intent(ConnectivityManager.ACTION_CAPTIVE_PORTAL_SIGN_IN)
-            .resolveActivity(context.packageManager)
-        val captivePortalInfo = context.packageManager.getPackageInfo(
-            captivePortalActivity.packageName,
-            PackageManager.GET_ACTIVITIES
-        )
-        return captivePortalInfo.longVersionCode
-    }
-
-    val OPT_IN = true
-    var OPT_OUT = false
-
     @Test
-    fun testCapportApiWithoutOptInToCustomTabs() = testCapportApi(
-        optInToCustomTabsString = null,
-        expectedOptIn = OPT_OUT
-    )
-
-    @Test
-    fun testCapportApiWithFullOptInToCustomTabs() = testCapportApi(
-        optInToCustomTabsString = "true",
-        expectedOptIn = OPT_IN
-    )
-
-    @Test
-    fun testCapportApiWithHighVersionOptInToCustomTabs() = testCapportApi(
-        optInToCustomTabsString = (getModuleVersion() + 10).toString(),
-        expectedOptIn = OPT_OUT
-    )
-
-    @Test
-    fun testCapportApiWithLowVersionOptInToCustomTabs() = testCapportApi(
-        optInToCustomTabsString = (getModuleVersion() - 10).toString(),
-        expectedOptIn = OPT_IN
-    )
-
-    fun testCapportApi(optInToCustomTabsString: String?, expectedOptIn: Boolean) {
+    fun testCapportApi() {
         val request = NetworkRequest.Builder()
                 .clearCapabilities()
                 .addCapability(NET_CAPABILITY_INTERNET)
@@ -426,17 +395,11 @@ class ConnectivityServiceIntegrationTest {
         val apiUrl = "https://capport.android.com"
 
         cm.registerNetworkCallback(request, testCb)
-        val optInString = if (optInToCustomTabsString != null) {
-            "\"x-android-use-custom-tabs\": $optInToCustomTabsString,"
-        } else {
-            ""
-        }
         nsInstrumentation.addHttpResponse(HttpResponse(
                 apiUrl,
                 """
                     |{
                     |  "captive": true,
-                    |  $optInString
                     |  "user-portal-url": "https://login.capport.android.com",
                     |  "venue-info-url": "https://venueinfo.capport.android.com"
                     |}
@@ -467,14 +430,6 @@ class ConnectivityServiceIntegrationTest {
             assertNotNull(capportData)
             assertTrue(capportData.isCaptive)
             assertEquals(Uri.parse("https://login.capport.android.com"), capportData.userPortalUrl)
-            assertEquals(
-                if (expectedOptIn == OPT_IN) {
-                    CAPTIVE_PORTAL_DATA_SOURCE_CAPPORT_WITH_CUSTOM_TABS_OPTIN
-                } else {
-                    CAPTIVE_PORTAL_DATA_SOURCE_OTHER
-                },
-                capportData.userPortalUrlSource
-            )
 
             testCb.expectCaps(na, TEST_TIMEOUT_MS) {
                 it.hasCapability(NET_CAPABILITY_CAPTIVE_PORTAL) &&

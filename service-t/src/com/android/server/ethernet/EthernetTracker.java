@@ -54,10 +54,10 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.text.TextUtils;
 import android.util.ArrayMap;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.DeviceConfigUtils;
 import com.android.net.module.util.HandlerUtils;
@@ -93,7 +93,7 @@ import java.util.regex.Pattern;
  *
  * <p>Interfaces may have different {@link android.net.NetworkCapabilities}. This mapping is defined
  * in {@code config_ethernet_interfaces}. Notably, some interfaces could be marked as restricted by
- * not specifying {@link android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED} flag.
+ * not specifying {@link android.net.NetworkCapabilities#NET_CAPABILITY_NOT_RESTRICTED} flag.
  * Interfaces could have associated {@link android.net.IpConfiguration}.
  * Ethernet Interfaces may be present at boot time or appear after boot (e.g., for Ethernet adapters
  * connected over USB). This class supports multiple interfaces. When an interface appears on the

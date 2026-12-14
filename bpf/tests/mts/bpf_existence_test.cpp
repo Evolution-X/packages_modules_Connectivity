@@ -25,6 +25,9 @@
 #include <bpf/BpfUtils.h>
 #undef __ANDROID_APEX__
 
+#include <android-base/file.h>
+#include <android-base/strings.h>
+#include <bpf_source_hash.h>
 #include <gtest/gtest.h>
 
 using std::find;
@@ -39,6 +42,8 @@ using android::bpf::isAtLeastV;
 using android::bpf::isAtLeast25Q2;
 using android::bpf::isAtLeast25Q4;
 using android::bpf::isAtLeast26Q2;
+using android::bpf::isAtLeast26Q3;
+using android::bpf::isAtLeast27Q2;
 
 static_assert(!android::bpf::minSupportedKernelVer, "bpf_existence_test must not assume min kver");
 
@@ -90,20 +95,16 @@ static const set<string> MAINLINE_FOR_T_PLUS = {
     NETD "map_netd_configuration_map",
     NETD "map_netd_cookie_tag_map",
     NETD "map_netd_data_saver_enabled_map",
+    NETD "map_netd_loopback_permission_enabled_map",
     NETD "map_netd_iface_index_name_map",
     NETD "map_netd_iface_stats_map",
     NETD "map_netd_ingress_discard_map",
-    NETD "map_netd_loopback_access_metrics_enabled_map",
-    NETD "map_netd_loopback_checks_enabled_map",
     NETD "map_netd_netd_pid_map",
-    NETD "map_netd_permission_propagation_enabled_map",
     NETD "map_netd_stats_map_A",
     NETD "map_netd_stats_map_B",
     NETD "map_netd_uid_counterset_map",
-    NETD "map_netd_uid_migration_enabled_map",
     NETD "map_netd_uid_owner_map",
     NETD "map_netd_uid_permission_chunk_map",
-    NETD "map_netd_uid_permission_map",
     SHARED "prog_clatd_schedcls_egress4_clat_rawip",
     SHARED "prog_clatd_schedcls_ingress6_clat_ether",
     SHARED "prog_clatd_schedcls_ingress6_clat_rawip",
@@ -166,9 +167,7 @@ static const set<string> MAINLINE_FOR_V_5_4_PLUS = {
 // Provided by *current* mainline module for 25Q2+ devices
 static const set<string> MAINLINE_FOR_25Q2_PLUS = {
     NETD "map_netd_local_net_access_map",
-    NETD "map_netd_local_net_blocked_uid_map",
     NETD "map_netd_local_net_note_op_cache_map",
-    NETD "map_netd_local_net_note_op_enabled_map",
     NETD "map_netd_local_net_uid_host_allowlist_map",
     NETD "map_netd_local_net_cache_generation_id_map",
 };
@@ -178,27 +177,27 @@ static const set<string> MAINLINE_FOR_25Q2_5_10_PLUS = {
     NETD "map_netd_local_net_note_op_ringbuf",
 };
 
-// Provided by *current* mainline module for 25Q4+ devices
-static const set<string> MAINLINE_FOR_25Q4_PLUS = {
-    NETD "map_netd_loopback_access_cache_map",
-    NETD "map_netd_loopback_access_ringbuf",
-};
-
 // Provided by *current* mainline module for 26Q2+ devices
 static const set<string> MAINLINE_FOR_26Q2_PLUS = {
     NETD "map_netd_l4s_accecn_enabled_map",
     NETD "map_netd_l4s_conn_counter",
+    NETD "map_netd_loopback_access_cache_map",
+    NETD "map_netd_loopback_access_ringbuf",
+    NETD "map_netd_tcp_metrics_ringbuf",
+    NETD "map_netd_test_ringbuf",
 };
 
-// Provided by *current* mainline module for 26Q2+ devices with 6.1/6.6/6.12 kernels
-static const set<string> MAINLINE_FOR_26Q2_6_1_AND_6_6_AND_6_12 = {
+// Provided by *current* mainline module for 26Q2+ devices with 5.15+ kernels
+static const set<string> MAINLINE_FOR_26Q2_5_15_PLUS = {
+    NETD "prog_netd_sockops_prog",
+};
+
+// Provided by *current* mainline module for 26Q2+ devices with [6.1,7.3) kernels
+static const set<string> MAINLINE_FOR_26Q2_ACCECN = {
     NETD "prog_netd_schedcls_egress_accecn_eth",
+    NETD "prog_netd_schedcls_egress_accecn_auto_eth",
     NETD "prog_netd_schedcls_egress_accecn_rawip",
-    NETD "prog_netd_sockops_accecn_option",
-};
-
-// Provided by *current* mainline module for 26Q2+ devices with 6.18+ kernels
-static const set<string> MAINLINE_FOR_26Q2_6_18_PLUS = {
+    NETD "prog_netd_schedcls_egress_accecn_auto_rawip",
 };
 
 static void addAll(set<string>& a, const set<string>& b) {
@@ -251,12 +250,19 @@ TEST_F(BpfExistenceTest, TestPrograms) {
     DO_EXPECT(isAtLeast25Q2 && isAtLeastKernelVersion(5, 10), MAINLINE_FOR_25Q2_5_10_PLUS);
 
     if (isAtLeast25Q4) ASSERT_TRUE(isAtLeastKernelVersion(5, 10));
-    DO_EXPECT(isAtLeast25Q4, MAINLINE_FOR_25Q4_PLUS);
 
     DO_EXPECT(isAtLeast26Q2, MAINLINE_FOR_26Q2_PLUS);
-    DO_EXPECT(isAtLeast26Q2 && isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(6, 18),
-              MAINLINE_FOR_26Q2_6_1_AND_6_6_AND_6_12);
-    DO_EXPECT(isAtLeast26Q2 && isAtLeastKernelVersion(6, 18), MAINLINE_FOR_26Q2_6_18_PLUS);
+
+    // Sockops program is currently loaded on 5.15+ kernels.
+    DO_EXPECT(isAtLeast26Q2 && isAtLeastKernelVersion(5, 15), MAINLINE_FOR_26Q2_5_15_PLUS);
+
+    // Note that 26Q2 maxes out at 6.18, but 27Q2 will presumably support a new 7.3 LTS
+    // while 7.0+ kernels implement native accecn support and thus shouldn't need bpf
+    DO_EXPECT(isAtLeast26Q2 && isAtLeastKernelVersion(6, 1) && !isAtLeastKernelVersion(7, 3),
+              MAINLINE_FOR_26Q2_ACCECN);
+
+    if (isAtLeast26Q3) ASSERT_TRUE(isAtLeastKernelVersion(5, 15));
+    if (isAtLeast27Q2) ASSERT_TRUE(isAtLeastKernelVersion(6, 1));
 
     for (const auto& file : mustExist) {
         EXPECT_EQ(0, access(file.c_str(), R_OK)) << file << " does not exist";
@@ -270,3 +276,16 @@ TEST_F(BpfExistenceTest, TestPrograms) {
         }
     }
 }
+
+TEST_F(BpfExistenceTest, TestBpfSourceHash) {
+    ASSERT_TRUE(isAtLeastS);
+
+    string hash;
+    bool rd = android::base::ReadFileToString("/apex/com.android.tethering/bpf_source_hash", &hash);
+    ASSERT_TRUE(rd) << "Failed to read bpf_source_hash from Tethering APEX";
+    hash = android::base::Trim(hash);
+    EXPECT_EQ(hash, BPF_SOURCE_HASH)
+        << "BPF source hash in Tethering APEX (" << hash
+        << ") does not match expected hash (" << BPF_SOURCE_HASH << ")";
+}
+

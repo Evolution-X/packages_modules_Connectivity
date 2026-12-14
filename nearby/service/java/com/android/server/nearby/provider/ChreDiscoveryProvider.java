@@ -23,6 +23,7 @@ import static com.android.server.nearby.NearbyService.TAG;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
+import android.annotation.Hide;
 import android.annotation.Nullable;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -57,16 +58,20 @@ import service.proto.Blefilter;
 /** Discovery provider that uses CHRE Nearby Nanoapp to do scanning. */
 public class ChreDiscoveryProvider extends AbstractDiscoveryProvider {
     // Nanoapp ID reserved for Nearby Presence.
-    /** @hide */
+
+    @Hide
     @VisibleForTesting
     public static final long NANOAPP_ID = 0x476f6f676c001031L;
-    /** @hide */
+
+    @Hide
     @VisibleForTesting
     public static final int NANOAPP_MESSAGE_TYPE_FILTER = 3;
-    /** @hide */
+
+    @Hide
     @VisibleForTesting
     public static final int NANOAPP_MESSAGE_TYPE_FILTER_RESULT = 4;
-    /** @hide */
+
+    @Hide
     @VisibleForTesting
     public static final int NANOAPP_MESSAGE_TYPE_CONFIG = 5;
 
@@ -393,21 +398,20 @@ public class ChreDiscoveryProvider extends AbstractDiscoveryProvider {
                     element.getValue().size();
             int key = element.getKey();
             switch (key) {
-                case DataElement.DataType.ACCOUNT_KEY_DATA:
-                case DataElement.DataType.CONNECTION_STATUS:
-                case DataElement.DataType.BATTERY:
+                case DataElement.DataType.ACCOUNT_KEY_DATA,
+                        DataElement.DataType.CONNECTION_STATUS,
+                        DataElement.DataType.BATTERY ->
                     presenceDeviceBuilder.addExtendedProperty(
                             new DataElement(key,
                                     element.getValue().substring(0, endIndex).toByteArray()));
-                    break;
-                default:
+                default -> {
                     if (mNearbyConfiguration.isTestAppSupported()
                             && DataElement.isTestDeType(key)) {
                         presenceDeviceBuilder.addExtendedProperty(
                                 new DataElement(key,
                                         element.getValue().substring(0, endIndex).toByteArray()));
                     }
-                    break;
+                }
             }
         }
     }

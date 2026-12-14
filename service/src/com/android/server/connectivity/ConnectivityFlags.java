@@ -41,17 +41,12 @@ public final class ConnectivityFlags {
     public static final String INGRESS_TO_VPN_ADDRESS_FILTERING =
             "ingress_to_vpn_address_filtering";
 
-    public static final String BACKGROUND_FIREWALL_CHAIN = "background_firewall_chain";
-
     public static final String CELLULAR_DATA_INACTIVITY_TIMEOUT =
             "cellular_data_inactivity_timeout";
 
     public static final String WIFI_DATA_INACTIVITY_TIMEOUT = "wifi_data_inactivity_timeout";
 
     public static final String DELAY_DESTROY_SOCKETS = "delay_destroy_sockets";
-
-    public static final String USE_DECLARED_METHODS_FOR_CALLBACKS =
-            "use_declared_methods_for_callbacks";
 
     public static final String QUEUE_CALLBACKS_FOR_FROZEN_APPS =
             "queue_callbacks_for_frozen_apps";
@@ -60,39 +55,6 @@ public final class ConnectivityFlags {
             "queue_network_agent_events_in_system_server";
 
     public static final String CLOSE_QUIC_CONNECTION = "close_quic_connection";
-
-    public static final String CONSTRAINED_DATA_SATELLITE_METRICS =
-            "constrained_data_satellite_metrics";
-
-    public static final String SATISFIED_BY_LOCAL_NETWORK_METRICS =
-            "satisfied_by_local_network_metrics";
-
-    public static final String USE_SATELLITE_REPORTED_SUSPENDED_AND_ROAMING =
-            "use_satellite_reported_suspended_and_roaming";
-
-    /**
-     * A feature flag to control whether the early link properties update for vpn should be enabled.
-     *
-     * Note: This feature is automatically enabled if the flag
-     *       QUEUE_NETWORK_AGENT_EVENTS_IN_SYSTEM_SERVER is enabled.
-     */
-    public static final String EARLY_LINK_PROPERTIES_UPDATE_FOR_VPN =
-            "early_link_properties_update_for_vpn";
-
-    /**
-     * Kill switch for the PermissionMonitor refactoring that centralizes intent
-     * receiving and dispatching within the {@link BroadcastReceiveHelper}.
-     * If enabled, the refactored logic in {@link BroadcastReceiveHelper} will be used.
-     * If disabled, the PermissionMonitor will revert to its previous implementation
-     * for receiving and dispatching intents.
-     *
-     * This flag is introduced as a risk mitigation strategy in case issues are
-     * discovered with the new refactored implementation.
-     */
-    public static final String USE_BROADCAST_RECEIVE_HELPER_FOR_PERMISSION_MONITOR =
-            "use_broadcast_receive_helper_for_permission_monitor";
-
-    public static final String OTT_NETWORK_SLICING = "ott_network_slicing";
 
     private boolean mNoRematchAllRequestsOnRegister;
 

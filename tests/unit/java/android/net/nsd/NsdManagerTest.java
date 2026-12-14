@@ -69,14 +69,11 @@ import java.util.List;
 @SmallTest
 @DevSdkIgnoreRule.IgnoreUpTo(Build.VERSION_CODES.S_V2)
 public class NsdManagerTest {
-
     static final int PROTOCOL = NsdManager.PROTOCOL_DNS_SD;
 
     @Rule
     public TestRule compatChangeRule = new PlatformCompatChangeRule();
 
-    @Rule
-    public TestRule ignoreRule = new DevSdkIgnoreRule();
 
     @Mock Context mContext;
     @Mock INsdManager mService;
@@ -350,7 +347,7 @@ public class NsdManagerTest {
         // Client registers for discovery, request fails
         manager.discoverServices("a_type", PROTOCOL, listener);
         int key1 = getRequestKey(req ->
-                verify(mServiceConn).discoverServices(req.capture(), any()));
+                verify(mServiceConn).discoverServices(req.capture(), any(), anyInt()));
 
         int err = 1;
         mCallback.onDiscoverServicesFailed(key1, err);
@@ -359,7 +356,7 @@ public class NsdManagerTest {
         // Client retries, request succeeds
         manager.discoverServices("a_type", PROTOCOL, listener);
         int key2 = getRequestKey(req ->
-                verify(mServiceConn, times(2)).discoverServices(req.capture(), any()));
+                verify(mServiceConn, times(2)).discoverServices(req.capture(), any(), anyInt()));
 
         mCallback.onDiscoverServicesStarted(key2, request1);
         verify(listener, timeout(mTimeoutMs).times(1)).onDiscoveryStarted("a_type");
@@ -399,7 +396,7 @@ public class NsdManagerTest {
         reset(listener);
         manager.discoverServices("a_type", PROTOCOL, listener);
         int key3 = getRequestKey(req ->
-                verify(mServiceConn, times(3)).discoverServices(req.capture(), any()));
+                verify(mServiceConn, times(3)).discoverServices(req.capture(), any(), anyInt()));
 
         mCallback.onDiscoverServicesStarted(key3, request1);
         verify(listener, timeout(mTimeoutMs).times(1)).onDiscoveryStarted("a_type");

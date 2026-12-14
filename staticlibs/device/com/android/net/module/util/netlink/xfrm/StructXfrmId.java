@@ -39,6 +39,7 @@ import java.net.InetAddress;
  */
 public class StructXfrmId extends Struct {
     public static final int STRUCT_SIZE = 24;
+    public static final int BLOB_SIZE = STRUCT_SIZE;
 
     @Field(order = 0, type = Type.ByteArray, arraysize = 16)
     public final byte[] nestedStructDAddr;
@@ -62,7 +63,7 @@ public class StructXfrmId extends Struct {
 
     // Constructor to build a new message
     public StructXfrmId(@NonNull final InetAddress destAddress, long spi, short proto) {
-        this(new StructXfrmAddressT(destAddress).writeToBytes(), spi, proto);
+        this(new StructXfrmAddressT(destAddress).toByteArray(), spi, proto);
     }
 
     /** Return the destination address */

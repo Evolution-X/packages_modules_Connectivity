@@ -27,6 +27,7 @@ import static android.system.OsConstants.EINVAL;
 import static android.system.OsConstants.IPPROTO_UDP;
 import static android.system.OsConstants.SOCK_DGRAM;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.app.AppOpsManager;
 import android.content.Context;
@@ -95,9 +96,8 @@ import java.util.Objects;
  * <p>Synchronization in IpSecService is done on all entrypoints due to potential race conditions at
  * the kernel/xfrm level. Further, this allows the simplifying assumption to be made that only one
  * thread is ever running at a time.
- *
- * @hide
  */
+@Hide
 public class IpSecService extends IIpSecService.Stub {
     private static final String TAG = "IpSecService";
     private static final boolean DBG = Log.isLoggable(TAG, Log.DEBUG);
@@ -1097,7 +1097,7 @@ public class IpSecService extends IIpSecService.Stub {
         return appOps;
     }
 
-    /** @hide */
+    @Hide
     @VisibleForTesting
     public IpSecService(Context context, Dependencies deps) {
         this(
@@ -1113,7 +1113,7 @@ public class IpSecService extends IIpSecService.Stub {
                 });
     }
 
-    /** @hide */
+    @Hide
     @VisibleForTesting
     public IpSecService(Context context, Dependencies deps, UidFdTagger uidFdTagger) {
         mContext = context;
@@ -1164,6 +1164,8 @@ public class IpSecService extends IIpSecService.Stub {
     @Override
     public synchronized IpSecSpiResponse allocateSecurityParameterIndex(
             String destinationAddress, int requestedSpi, IBinder binder) throws RemoteException {
+        mContext.enforceCallingOrSelfPermission(
+                android.Manifest.permission.INTERNET, "IpSecService");
         checkInetAddress(destinationAddress);
         // RFC 4303 Section 2.1 - 0=local, 1-255=reserved.
         if (requestedSpi > 0 && requestedSpi < 256) {
@@ -1281,6 +1283,8 @@ public class IpSecService extends IIpSecService.Stub {
     @Override
     public synchronized IpSecUdpEncapResponse openUdpEncapsulationSocket(int port, IBinder binder)
             throws RemoteException {
+        mContext.enforceCallingOrSelfPermission(
+                android.Manifest.permission.INTERNET, "IpSecService");
         // Experimental support for IPv6 UDP encap.
         final int family;
         final InetAddress localAddr;
@@ -1779,6 +1783,8 @@ public class IpSecService extends IIpSecService.Stub {
     @Override
     public synchronized IpSecTransformResponse createTransform(
             IpSecConfig c, IBinder binder, String callingPackage) throws RemoteException {
+        mContext.enforceCallingOrSelfPermission(
+                android.Manifest.permission.INTERNET, "IpSecService");
         Objects.requireNonNull(c);
         if (c.getMode() == IpSecTransform.MODE_TUNNEL) {
             enforceTunnelFeatureAndPermissions(callingPackage);
@@ -1924,6 +1930,8 @@ public class IpSecService extends IIpSecService.Stub {
     @Override
     public synchronized void applyTransportModeTransform(
             ParcelFileDescriptor socket, int direction, int resourceId) throws RemoteException {
+        mContext.enforceCallingOrSelfPermission(
+                android.Manifest.permission.INTERNET, "IpSecService");
         int callingUid = Binder.getCallingUid();
         UserRecord userRecord = mUserResourceTracker.getUserRecord(callingUid);
         checkDirection(direction);

@@ -16,6 +16,7 @@
 
 package com.android.server;
 
+import static android.Manifest.permission.CREATE_APP_SPECIFIC_NETWORK;
 import static android.Manifest.permission.DEVICE_POWER;
 import static android.Manifest.permission.NETWORK_SETTINGS;
 import static android.Manifest.permission.NETWORK_STACK;
@@ -23,6 +24,7 @@ import static android.Manifest.permission.REGISTER_NSD_OFFLOAD_ENGINE;
 import static android.content.pm.PackageManager.FEATURE_LEANBACK;
 import static android.net.ConnectivityManager.NETID_UNSET;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK;
+import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED;
 import static android.net.NetworkCapabilities.TRANSPORT_VPN;
 import static android.net.NetworkCapabilities.TRANSPORT_WIFI;
 import static android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK;
@@ -55,6 +57,7 @@ import static android.provider.DeviceConfig.NAMESPACE_TETHERING;
 
 import static com.android.modules.utils.build.SdkLevel.isAtLeastB;
 import static com.android.modules.utils.build.SdkLevel.isAtLeastU;
+import static com.android.net.module.util.BinderUtils.withCleanCallingIdentity;
 import static com.android.net.module.util.DnsUtils.toDnsUpperCase;
 import static com.android.net.module.util.PermissionUtils.enforcePackageNameMatchesUid;
 import static com.android.server.ConnectivityStatsLog.CORE_NETWORKING_CRITICAL_COUNTS_EVENT_OCCURRED;
@@ -73,11 +76,13 @@ import static com.android.tethering.flags.Flags.FLAG_NSD_SERVICE_PICKER;
 import static com.android.tethering.flags.Flags.nsdMdnsScanOffload;
 
 import android.Manifest;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresApi;
 import android.annotation.RequiresNoPermission;
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.app.compat.CompatChanges;
 import android.content.AttributionSource;
 import android.content.Context;
@@ -89,6 +94,7 @@ import android.net.INetd;
 import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.mdns.aidl.DiscoveryInfo;
 import android.net.mdns.aidl.GetAddressInfo;
 import android.net.mdns.aidl.IMDnsEventListener;
@@ -119,20 +125,22 @@ import android.os.Process;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.permission.PermissionManager;
 import android.provider.DeviceConfig;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
+import android.util.IndentingPrintWriter;
 import android.util.Log;
 import android.util.Pair;
+import android.util.Range;
 import android.util.SparseArray;
 
 import com.android.connectivity.resources.aidl.NsdPickerConnector;
 import com.android.connectivity.resources.aidl.NsdServiceReceiver;
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.util.IndentingPrintWriter;
 import com.android.metrics.NetworkNsdReportedMetrics;
 import com.android.modules.utils.build.SdkLevel;
 import com.android.net.module.util.CollectionUtils;
@@ -140,7 +148,6 @@ import com.android.net.module.util.DeviceConfigUtils;
 import com.android.net.module.util.HandlerUtils;
 import com.android.net.module.util.InetAddressUtils;
 import com.android.net.module.util.PermissionUtils;
-import com.android.net.module.util.SdkUtil;
 import com.android.net.module.util.SharedLog;
 import com.android.server.connectivity.mdns.ExecutorProvider;
 import com.android.server.connectivity.mdns.MdnsAdvertiser;
@@ -167,6 +174,9 @@ import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -184,9 +194,8 @@ import java.util.regex.Pattern;
 /**
  * Network Service Discovery Service handles remote service discovery operation requests by
  * implementing the INsdManager interface.
- *
- * @hide
  */
+@Hide
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 public class NsdService extends INsdManager.Stub {
     private static final String TAG = "NsdService";
@@ -476,6 +485,7 @@ public class NsdService extends INsdManager.Stub {
         private final ClientInfo mClientInfo;
         private final boolean mIsServiceInfoCallback;
         private final DiscoveryRequest mDiscoveryRequest;
+        private final int mDisplayId;
         // Accumulate onServiceFound/onServiceLost callbacks until the picker receiver is registered
         private final ArrayList<PendingCallback> mPendingServiceCallbacks = new ArrayList<>();
         private final boolean mUseCompleteServiceInfo;
@@ -517,11 +527,12 @@ public class NsdService extends INsdManager.Stub {
 
         private PickerListener(int clientRequestId, int transactionId, String listenedServiceType,
                 ClientInfo clientInfo, boolean isServiceInfoCallback,
-                DiscoveryRequest discoveryRequest) {
+                DiscoveryRequest discoveryRequest, int displayId) {
             super(clientRequestId, transactionId, listenedServiceType);
             mClientInfo = clientInfo;
             mIsServiceInfoCallback = isServiceInfoCallback;
             mDiscoveryRequest = discoveryRequest;
+            mDisplayId = displayId;
             mUseCompleteServiceInfo = isServiceInfoCallback
                     || isCompleteServiceInfoRequired(discoveryRequest);
         }
@@ -536,7 +547,10 @@ public class NsdService extends INsdManager.Stub {
             bundle.putString(NsdPickerConnector.EXTRA_APP_NAME, getAppName());
             bundle.putParcelable(NsdPickerConnector.EXTRA_REQUEST, mDiscoveryRequest);
             intent.putExtras(bundle);
-            mContext.startActivityAsUser(intent, UserHandle.getUserHandleForUid(mClientInfo.mUid));
+            final ActivityOptions activityOptions = ActivityOptions.makeBasic();
+            activityOptions.setLaunchDisplayId(mDisplayId);
+            mContext.startActivityAsUser(intent, activityOptions.toBundle(),
+                    UserHandle.getUserHandleForUid(mClientInfo.mUid));
         }
 
         private String getAppName() {
@@ -935,8 +949,8 @@ public class NsdService extends INsdManager.Stub {
     }
 
     @NonNull
-    private Set<String> getOffloadedInterfaces() {
-        final ArraySet<String> offloadedInterfaces = new ArraySet<>();
+    private ArrayMap<String, Long> getInterfaceOffloadTypes() {
+        final ArrayMap<String, Long> interfaceOffloadTypes = new ArrayMap<>();
         final int count = mOffloadEngines.beginBroadcast();
         try {
             for (int i = 0; i < count; i++) {
@@ -945,22 +959,17 @@ public class NsdService extends INsdManager.Stub {
 
                 final boolean hasBypassCapability = (engineInfo.mOffloadCapabilities
                         & OFFLOAD_CAPABILITY_BYPASS_MULTICAST_LOCK) != 0;
-                final boolean matchQueryOffload =
-                        (engineInfo.mOffloadType & OFFLOAD_TYPE_FILTER_REPLIES) != 0
-                        || (engineInfo.mOffloadType & OFFLOAD_TYPE_QUERY) != 0;
-                final boolean matchReplyOffload =
-                        (engineInfo.mOffloadType & OFFLOAD_TYPE_FILTER_QUERIES) != 0
-                        || (engineInfo.mOffloadType & OFFLOAD_TYPE_REPLY) != 0;
-                final boolean hasRequiredTypes = matchQueryOffload && matchReplyOffload;
-
-                if (hasBypassCapability && hasRequiredTypes) {
-                    offloadedInterfaces.add(engineInfo.mInterfaceName);
+                if (hasBypassCapability) {
+                    final long currentOffloadType = interfaceOffloadTypes.getOrDefault(
+                            engineInfo.mInterfaceName, 0L);
+                    interfaceOffloadTypes.put(engineInfo.mInterfaceName,
+                            currentOffloadType | engineInfo.mOffloadType);
                 }
             }
         } finally {
             mOffloadEngines.finishBroadcast();
         }
-        return offloadedInterfaces;
+        return interfaceOffloadTypes;
     }
 
     /**
@@ -997,19 +1006,12 @@ public class NsdService extends INsdManager.Stub {
      * @return The UID of an app requiring the multicast lock, or -1 if none.
      */
     private int getMulticastLockNeededUid() {
-        if (mWifiLockRequiredNetworks.size() == 0) {
+        if (mWifiLockRequiredNetworks.isEmpty()) {
             // Return early if NSD is not active, or not on any relevant network
             return -1;
         }
 
-        // Get Wi-Fi networks that require multicast lock
-        final Set<String> offloadedInterfaces = getOffloadedInterfaces();
-        final Set<Network> networksRequiringLock = new ArraySet<>();
-        mWifiLockRequiredNetworks.forEach((key, value) -> {
-            if (!offloadedInterfaces.contains(value)) {
-                networksRequiringLock.add(key);
-            }
-        });
+        final ArrayMap<String, Long> interfaceOffloadTypes = getInterfaceOffloadTypes();
 
         for (int i = 0; i < mTransactionIdToClientInfoMap.size(); i++) {
             final ClientInfo clientInfo = mTransactionIdToClientInfoMap.valueAt(i);
@@ -1018,7 +1020,8 @@ public class NsdService extends INsdManager.Stub {
                 continue;
             }
 
-            if (clientInfo.hasAnyJavaBackendRequestForNonOffloadedNetworks(networksRequiringLock)) {
+            if (clientInfo.hasAnyUncoveredJavaBackendRequest(
+                    mWifiLockRequiredNetworks, interfaceOffloadTypes)) {
                 return clientInfo.mUid;
             }
         }
@@ -1034,7 +1037,6 @@ public class NsdService extends INsdManager.Stub {
         if (SdkLevel.isAtLeastB() && accessLocalNetworkPermissionEnabled()) {
             return Manifest.permission.ACCESS_LOCAL_NETWORK;
         } else if (isAtLeastB()
-                && com.android.tethering.mainline.beta.Flags.lnpDeveloperOptIn()
                 && CompatChanges.isChangeEnabled(RESTRICT_LOCAL_NETWORK, uid)) {
             return Manifest.permission.NEARBY_WIFI_DEVICES;
         }
@@ -1067,6 +1069,11 @@ public class NsdService extends INsdManager.Stub {
 
     private boolean hasNetworkSettingsPermission(int uid, int pid) {
         return mContext.checkPermission(NETWORK_SETTINGS, pid, uid)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasCreateAppSpecificNetworkPermission(int uid, int pid) {
+        return mContext.checkPermission(CREATE_APP_SPECIFIC_NETWORK, pid, uid)
                 == PackageManager.PERMISSION_GRANTED;
     }
 
@@ -1213,12 +1220,13 @@ public class NsdService extends INsdManager.Stub {
     }
 
     private void storeAdvertiserRequestMap(int clientRequestId, int transactionId,
-            ClientInfo clientInfo, @NonNull NsdServiceInfo serviceInfo) {
+            ClientInfo clientInfo, @NonNull NsdServiceInfo serviceInfo,
+            boolean usingPermissionExemption) {
         final String serviceFullName =
                 serviceInfo.getServiceName() + "." + serviceInfo.getServiceType();
         clientInfo.mClientRequests.put(clientRequestId, new AdvertiserClientRequest(
                 transactionId, serviceInfo.getNetwork(), serviceFullName,
-                mClock.elapsedRealtime()));
+                mClock.elapsedRealtime(), usingPermissionExemption));
         mTransactionIdToClientInfoMap.put(transactionId, clientInfo);
         updateMulticastLock();
     }
@@ -1432,10 +1440,14 @@ public class NsdService extends INsdManager.Stub {
         if (pickerRequested) {
             usePicker = true;
         } else if (!hasPermission) {
-            // App lacks permission. Show automatic picker if supported, allowed by flags,
-            // and the compat change is enabled. Otherwise fail the request.
-            if (pickerSupported && !noPicker && mDeps.isPickerAutoUpgradeEnabled(
-                    clientInfo.getUid())) {
+            // App lacks permission. Still allow discovery on app-specific networks.
+            // If this is not discovery on app-specific networks, show automatic picker if
+            // supported, allowed by flags, and the compat change is enabled. Otherwise fail the
+            // request.
+            if (isAppSpecificNetwork(clientInfo.mUid, clientInfo.mPid, request.getNetwork())) {
+                usePicker = false;
+            } else if (pickerSupported && !noPicker
+                    && mDeps.isPickerAutoUpgradeEnabled(clientInfo.getUid())) {
                 usePicker = true;
             } else {
                 return null;
@@ -1446,6 +1458,32 @@ public class NsdService extends INsdManager.Stub {
 
         final boolean usingLocalNetPermission = permissionsRequired && hasPermission;
         return new DiscoveryPermissionResult(usePicker, usingLocalNetPermission);
+    }
+
+    private boolean isAppSpecificNetwork(int clientUid, int clientPid, @Nullable Network network) {
+        if (network == null) {
+            return false;
+        }
+        if (!hasCreateAppSpecificNetworkPermission(clientUid, clientPid)) {
+            return false;
+        }
+        final ConnectivityManager cm = mContext.getSystemService(ConnectivityManager.class);
+        if (cm == null) {
+            return false;
+        }
+        final NetworkCapabilities nc = cm.getNetworkCapabilities(network);
+        if (nc == null) {
+            return false;
+        }
+        if (nc.hasCapability(NET_CAPABILITY_NOT_RESTRICTED)) {
+            return false;
+        }
+        final Set<Range<Integer>> uids = nc.getUids();
+        if (uids == null || uids.size() != 1) {
+            return false;
+        }
+        final Range<Integer> range = uids.iterator().next();
+        return range.getLower() == clientUid && range.getUpper() == clientUid;
     }
 
     private void handleDiscoverServices(int clientRequestId, DiscoveryArgs discoveryArgs,
@@ -1510,7 +1548,7 @@ public class NsdService extends INsdManager.Stub {
             if (usePicker) {
                 final PickerListener pickerListener = new PickerListener(clientRequestId,
                         transactionId, listenServiceType, clientInfo, isServiceInfoCallback,
-                        discoveryRequest);
+                        discoveryRequest, discoveryArgs.displayId);
                 listener = pickerListener;
                 pickerListener.startPicker();
                 clientInfo.log("Register a PickerListener " + transactionId
@@ -1624,7 +1662,7 @@ public class NsdService extends INsdManager.Stub {
 
         // Advertising always requires local network permissions, which are checked before posting
         // the request to the handler.
-        final boolean usingLocalNetworkPermission = true;
+        final boolean usingLocalNetworkPermission = !args.usingPermissionExemption;
         if (requestLimitReached(clientInfo)) {
             clientInfo.onRegisterServiceFailedImmediately(clientRequestId,
                     NsdManager.FAILURE_MAX_LIMIT, true /* isLegacy */, usingLocalNetworkPermission);
@@ -1757,7 +1795,8 @@ public class NsdService extends INsdManager.Stub {
                             .build();
             mAdvertiser.addOrUpdateService(transactionId, serviceInfo,
                     mdnsAdvertisingOptions, clientInfo.mUid);
-            storeAdvertiserRequestMap(clientRequestId, transactionId, clientInfo, serviceInfo);
+            storeAdvertiserRequestMap(clientRequestId, transactionId, clientInfo, serviceInfo,
+                    args.usingPermissionExemption);
         } else {
             maybeStartDaemon();
             final int transactionId = getUniqueId();
@@ -1857,11 +1896,12 @@ public class NsdService extends INsdManager.Stub {
             }
         };
         checkQueryServicePermissions(clientInfo, args.serviceInfo.getServiceName(), serviceType,
-                disallowedCb, allowedCb);
+                args.serviceInfo.getNetwork(), disallowedCb, allowedCb);
     }
 
     private void checkQueryServicePermissions(@NonNull ClientInfo clientInfo,
             @Nullable String serviceName, @Nullable String serviceType,
+            @Nullable Network network,
             @NonNull Runnable disallowedCb, @NonNull Consumer<Boolean> allowedCb) {
         final boolean isServiceAllowed = mDeps.isAconfigFlagEnabled(FLAG_NSD_SERVICE_PICKER)
                 && serviceName != null && serviceType != null
@@ -1880,6 +1920,8 @@ public class NsdService extends INsdManager.Stub {
         } else if (checkDataDeliveryPermissions(
                 clientInfo.mUid, clientInfo.mPid) == PERMISSION_GRANTED) {
             usingPermissionExemption = false;
+        } else if (isAppSpecificNetwork(clientInfo.mUid, clientInfo.mPid, network)) {
+            usingPermissionExemption = true;
         } else {
             disallowedCb.run();
             return;
@@ -2005,7 +2047,8 @@ public class NsdService extends INsdManager.Stub {
                         clientRequestId, args.serviceInfo, clientInfo, serviceType,
                         usingPermissionExemption);
         checkQueryServicePermissions(
-                clientInfo, info.getServiceName(), serviceType, disallowedCb, allowedCb);
+                clientInfo, info.getServiceName(), serviceType, info.getNetwork(),
+                disallowedCb, allowedCb);
     }
 
     private void handleRegisterServiceCallbackAfterPermissionCheck(int clientRequestId,
@@ -2837,8 +2880,6 @@ public class NsdService extends INsdManager.Stub {
                         mContext, MdnsFeatureFlags.INCLUDE_INET_ADDRESS_RECORDS_IN_PROBING))
                 .setIsExpiredServicesRemovalEnabled(mDeps.isTetheringFeatureNotChickenedOut(
                         mContext, MdnsFeatureFlags.NSD_EXPIRED_SERVICES_REMOVAL))
-                .setIsLabelCountLimitEnabled(mDeps.isTetheringFeatureNotChickenedOut(
-                        mContext, MdnsFeatureFlags.NSD_LIMIT_LABEL_COUNT))
                 .setIsKnownAnswerSuppressionEnabled(mDeps.isTetheringFeatureNotChickenedOut(
                         mContext, MdnsFeatureFlags.NSD_KNOWN_ANSWER_SUPPRESSION))
                 .setIsUnicastReplyEnabled(mDeps.isTetheringFeatureNotChickenedOut(
@@ -2873,6 +2914,10 @@ public class NsdService extends INsdManager.Stub {
                 // Thus, check compat change against the system UID is needed.
                 // If this check is not performed, MdnsSocketProvider may fail to learn
                 // local network agent events via network callbacks.
+                // TODO: this check appears to be identical to just SdkLevel.isAtLeastC(), because
+                // the isCompatChangeEnabledForSystem is only @EnabledAfter(BAKLAVA) and the
+                // system_server target SDK only advanced past 37 in 26Q2 (compat flags do not
+                // advance when SDK_INT_FULL advances, only when SDK_INT advances).
                 .setUseNetworkCallbackForLocalNetworksEnabled(
                         mDeps.isSupportTetheringAndP2pGoLocalAgent(mContext)
                                 && mDeps.isAconfigFlagEnabled(
@@ -3000,29 +3045,20 @@ public class NsdService extends INsdManager.Stub {
 
         /** Get whether tethering and P2P GO local agent is enabled. */
         public boolean isSupportTetheringAndP2pGoLocalAgent(Context context) {
-            // Determines support for the Tethering/P2P GO local network agent. This feature is
-            // gated on Android V+ because it requires NET_CAPABILITY_LOCAL_NETWORK.
-            // For 25Q4+, it is enabled by default with a kill switch to prevent impacting
-            // existing devices if issues arise. For older V+ devices, rollout is controlled
-            // by a mainline beta flag.
+            if (!SdkLevel.isAtLeastV()) return false;
 
-            // This flag is also used by IpServer. Because the flag value is read during service
-            // construction and cached, the service will continue to use the old value even if the
-            // aconfig flag is changed on a running device. The service would need to be restarted
-            // to pick up the new value, and a reboot is the most common way for that to happen.
-            // If the flag's value changed between IpServer and NsdService initializations, their
-            // flags may be out-of-sync since they read the value separately.
-            // a. IpServer(false), NsdService(true): NsdService expects the tethering event from
-            //    the network callback, but IpServer does not send it. Thus, NsdService breaks on
-            //    downstream interfaces.
-            // b. IpServer(true), NsdService(false): NsdService learns downstream events from
-            //    the tethering callback, so nothing breaks.
-            return SdkLevel.isAtLeastV()
-                    && (SdkUtil.isAtLeast25Q4()
-                    ? isTetheringFeatureNotChickenedOut(context,
-                            TETHERING_AND_P2P_GO_LOCAL_AGENT)
-                    : isAconfigFlagEnabled(com.android.tethering.mainline.beta.Flags
-                            .FLAG_TETHERING_AND_P2P_GO_LOCAL_AGENT));
+            // b/481903390: disable this feature on pre-26Q2 Honor devices because it breaks
+            // their P2P Internet connection sharing feature. Continue to leave it enabled on 26Q2
+            // for ecosystem consistency:
+            // - 26Q2 is the first yearly release that has the feature enabled everywhere
+            // - Disabling this behaviour in 26Q2 would have app compat implications:
+            //   - Apps targeting SDK 37 will see these networks in callbacks
+            //   - CTS would fail TetheringWifiP2pTest#testWifiP2pGoNetworkAgent_networkCallbacks
+            if ("HONOR".equals(Build.MANUFACTURER) && !SdkLevel.isAtLeastC()) {
+                return false;
+            }
+
+            return true;
         }
 
         /** Get whether a feature config is enabled. */
@@ -3481,19 +3517,25 @@ public class NsdService extends INsdManager.Stub {
     private static class AdvertisingArgs {
         public final NsdServiceConnector connector;
         public final AdvertisingRequest advertisingRequest;
+        public final boolean usingPermissionExemption;
 
-        AdvertisingArgs(NsdServiceConnector connector, AdvertisingRequest advertisingRequest) {
+        AdvertisingArgs(NsdServiceConnector connector, AdvertisingRequest advertisingRequest,
+                boolean usingPermissionExemption) {
             this.connector = connector;
             this.advertisingRequest = advertisingRequest;
+            this.usingPermissionExemption = usingPermissionExemption;
         }
     }
 
     private static final class DiscoveryArgs {
-        public final NsdServiceConnector connector;
-        public final DiscoveryRequest discoveryRequest;
-        DiscoveryArgs(NsdServiceConnector connector, DiscoveryRequest discoveryRequest) {
+        final NsdServiceConnector connector;
+        final DiscoveryRequest discoveryRequest;
+        final int displayId;
+        DiscoveryArgs(NsdServiceConnector connector, DiscoveryRequest discoveryRequest,
+                int displayId) {
             this.connector = connector;
             this.discoveryRequest = discoveryRequest;
+            this.displayId = displayId;
         }
     }
 
@@ -3550,14 +3592,23 @@ public class NsdService extends INsdManager.Stub {
         @Override
         public void registerService(int listenerKey, AdvertisingRequest advertisingRequest)
                 throws RemoteException {
-            int status = checkDataDeliveryPermissions(getCallingUid(), getCallingPid());
+            final int callingUid = getCallingUid();
+            final int callingPid = getCallingPid();
+            int status = checkDataDeliveryPermissions(callingUid, callingPid);
+            boolean usingPermissionExemption = false;
             if (status != PERMISSION_GRANTED) {
-                throw new SecurityException("Missing local network permission");
+                final NsdServiceInfo serviceInfo = advertisingRequest.getServiceInfo();
+                if (withCleanCallingIdentity(() -> isAppSpecificNetwork(callingUid, callingPid,
+                        serviceInfo == null ? null : serviceInfo.getNetwork()))) {
+                    usingPermissionExemption = true;
+                } else {
+                    throw new SecurityException("Missing local network permission");
+                }
             }
             NsdManager.checkServiceInfoForRegistration(advertisingRequest.getServiceInfo());
             mHandler.sendMessage(
                     NsdManager.REGISTER_SERVICE, /* arg1= */0, listenerKey,
-                    new AdvertisingArgs(this, advertisingRequest)
+                    new AdvertisingArgs(this, advertisingRequest, usingPermissionExemption)
             );
         }
 
@@ -3569,10 +3620,12 @@ public class NsdService extends INsdManager.Stub {
         }
 
         @Override
-        public void discoverServices(int listenerKey, DiscoveryRequest discoveryRequest) {
+        public void discoverServices(int listenerKey, DiscoveryRequest discoveryRequest,
+                int displayId) {
+            Objects.requireNonNull(discoveryRequest);
             mHandler.sendMessage(
                     NsdManager.DISCOVER_SERVICES, 0, listenerKey,
-                    new DiscoveryArgs(this, discoveryRequest));
+                    new DiscoveryArgs(this, discoveryRequest, displayId));
         }
 
         @Override
@@ -3583,6 +3636,7 @@ public class NsdService extends INsdManager.Stub {
 
         @Override
         public void resolveService(int listenerKey, NsdServiceInfo serviceInfo) {
+            Objects.requireNonNull(serviceInfo);
             mHandler.sendMessage(
                     NsdManager.RESOLVE_SERVICE, 0, listenerKey,
                     new ListenerArgs(this, serviceInfo));
@@ -3596,6 +3650,7 @@ public class NsdService extends INsdManager.Stub {
 
         @Override
         public void registerServiceInfoCallback(int listenerKey, NsdServiceInfo serviceInfo) {
+            Objects.requireNonNull(serviceInfo);
             mHandler.sendMessage(
                     NsdManager.REGISTER_SERVICE_CALLBACK, 0, listenerKey,
                     new ListenerArgs(this, serviceInfo));
@@ -3603,10 +3658,11 @@ public class NsdService extends INsdManager.Stub {
 
         @Override
         public void registerServiceInfoCallbackWithRequest(int listenerKey,
-                DiscoveryRequest request) {
+                DiscoveryRequest request, int displayId) {
+            Objects.requireNonNull(request);
             mHandler.sendMessage(
                     NsdManager.DISCOVER_SERVICES, ARG_IS_SERVICE_INFO_CALLBACK, listenerKey,
-                    new DiscoveryArgs(this, request));
+                    new DiscoveryArgs(this, request, displayId));
         }
 
         @Override
@@ -3989,12 +4045,20 @@ public class NsdService extends INsdManager.Stub {
         @Override
         public String toString() {
             return getRequestDescriptor() + " {" + mTransactionId
-                    + ", startTime " + mStartTimeMs
+                    + ", startTime " + getFormattedStartTime()
                     + ", foundServices " + mFoundServiceCount
                     + ", lostServices " + mLostServiceCount
                     + ", fromCache " + mIsServiceFromCache
                     + ", sentQueries " + mSentQueryCount
                     + "}";
+        }
+
+        private String getFormattedStartTime() {
+            final long startTimeToNow = SystemClock.elapsedRealtime() - mStartTimeMs;
+            final LocalDateTime startTime = LocalDateTime.now().minus(
+                    startTimeToNow, ChronoUnit.MILLIS);
+            return startTime.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                    + " (" + mStartTimeMs + ")";
         }
 
         @NonNull
@@ -4046,10 +4110,10 @@ public class NsdService extends INsdManager.Stub {
         private final String mServiceFullName;
 
         private AdvertiserClientRequest(int transactionId, @Nullable Network requestedNetwork,
-                @NonNull String serviceFullName, long startTimeMs) {
+                @NonNull String serviceFullName, long startTimeMs,
+                boolean usingPermissionExemption) {
             super(transactionId, requestedNetwork, startTimeMs,
-                    // The picker does not apply to advertising, so there is no permission exemption
-                    /* usingPermissionExemption= */false);
+                    usingPermissionExemption);
             mServiceFullName = serviceFullName;
         }
 
@@ -4128,7 +4192,8 @@ public class NsdService extends INsdManager.Stub {
         private boolean mIsOffloadEngine = false;
 
         private ClientInfo(INsdManagerCallback cb, int uid, int pid, @NonNull String packageName,
-                boolean useJavaBackend, SharedLog sharedLog, NetworkNsdReportedMetrics metrics) {
+                boolean useJavaBackend, SharedLog sharedLog,
+                NetworkNsdReportedMetrics metrics) {
             mCb = cb;
             mUid = uid;
             mPid = pid;
@@ -4292,20 +4357,50 @@ public class NsdService extends INsdManager.Stub {
         }
 
         /**
-         * Returns true if this client has any Java backend request that requests one of the given
-         * networks.
+         * Returns true if this client has any Java backend request that is not covered by offload
+         * on the required networks.
          */
-        boolean hasAnyJavaBackendRequestForNonOffloadedNetworks(@NonNull Set<Network> networks) {
+        boolean hasAnyUncoveredJavaBackendRequest(
+                @NonNull ArrayMap<Network, String> wifiLockRequiredNetworks,
+                @NonNull ArrayMap<String, Long> interfaceOffloadTypes) {
             for (int i = 0; i < mClientRequests.size(); i++) {
                 final ClientRequest req = mClientRequests.valueAt(i);
                 if (!(req instanceof JavaBackendClientRequest)) {
                     continue;
                 }
-                final Network reqNetwork = ((JavaBackendClientRequest) mClientRequests.valueAt(i))
-                        .getRequestedNetwork();
-                if (MdnsUtils.isAnyNetworkMatched(reqNetwork, networks)) {
-                    return true;
+                final JavaBackendClientRequest javaReq = (JavaBackendClientRequest) req;
+                final Network reqNetwork = javaReq.getRequestedNetwork();
+
+                if (reqNetwork == null) {
+                    for (int j = 0; j < wifiLockRequiredNetworks.size(); j++) {
+                        final String iface = wifiLockRequiredNetworks.valueAt(j);
+                        if (!isRequestCoveredByOffload(javaReq, iface, interfaceOffloadTypes)) {
+                            return true;
+                        }
+                    }
+                } else {
+                    final String iface = wifiLockRequiredNetworks.get(reqNetwork);
+                    if (iface != null
+                            && !isRequestCoveredByOffload(javaReq, iface, interfaceOffloadTypes)) {
+                        return true;
+                    }
                 }
+            }
+            return false;
+        }
+
+        private boolean isRequestCoveredByOffload(
+                @NonNull JavaBackendClientRequest req,
+                @NonNull String iface,
+                @NonNull ArrayMap<String, Long> interfaceOffloadTypes) {
+            final long offloadType = interfaceOffloadTypes.getOrDefault(iface, 0L);
+
+            if (req instanceof DiscoveryManagerRequest) {
+                return (offloadType & OFFLOAD_TYPE_FILTER_REPLIES) != 0
+                        || (offloadType & OFFLOAD_TYPE_QUERY) != 0;
+            } else if (req instanceof AdvertiserClientRequest) {
+                return (offloadType & OFFLOAD_TYPE_FILTER_QUERIES) != 0
+                        || (offloadType & OFFLOAD_TYPE_REPLY) != 0;
             }
             return false;
         }

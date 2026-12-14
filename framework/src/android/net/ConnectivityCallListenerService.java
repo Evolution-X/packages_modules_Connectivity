@@ -33,6 +33,7 @@ import android.telecom.TelecomManager;
 import android.util.ArrayMap;
 import android.util.Log;
 
+import com.android.modules.utils.build.SdkLevel;
 import com.android.tethering.flags.Flags;
 
 import java.util.Map;
@@ -56,8 +57,6 @@ import java.util.Map;
  *     normal hangup, an application crash, or an application uninstall while a call is active.
  *     This service does not independently track application lifecycle events.</li>
  * </ul>
- *
- * @hide
  */
 // All methods on this class are called on the same thread.
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
@@ -97,8 +96,7 @@ public class ConnectivityCallListenerService extends InCallService {
         mPackageManager = getPackageManager();
         mConnectivityManager = getSystemService(ConnectivityManager.class);
         mTelecomManager = getSystemService(TelecomManager.class);
-        mSupportOttNetworkSlicing = mConnectivityManager.isFeatureEnabled(
-                ConnectivityManager.FEATURE_OTT_NETWORK_SLICING);
+        mSupportOttNetworkSlicing = SdkLevel.isAtLeastU();
         if (DBG) Log.d(TAG, "ott network slicing status:" + mSupportOttNetworkSlicing);
     }
 

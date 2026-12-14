@@ -30,13 +30,14 @@ import static android.net.TetheringManager.TETHERING_WIFI;
 import static android.net.TetheringManager.TETHERING_WIFI_P2P;
 import static android.net.TetheringManager.TETHERING_WIGIG;
 
+import android.annotation.Hide;
 import android.net.TetherStatsParcel;
 import android.net.TetheringManager.TetheringRequest;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
 
-import com.android.net.module.util.JniUtil;
+import com.android.net.module.util.BpfUtils;
 import com.android.net.module.util.bpf.TetherStatsValue;
 
 import java.io.FileDescriptor;
@@ -47,36 +48,28 @@ import java.util.Arrays;
 
 /**
  * The classes and the methods for tethering utilization.
- *
- * @hide
  */
+@Hide
 public class TetheringUtils {
-    static {
-        System.loadLibrary(getTetheringJniLibraryName());
-    }
-
     public static final byte[] ALL_NODES = new byte[] {
         (byte) 0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
     };
-
-    /** The name should be com_android_networkstack_tethering_util_jni. */
-    public static String getTetheringJniLibraryName() {
-        return JniUtil.getJniLibraryName(TetheringUtils.class.getPackage());
-    }
 
     /**
      * Configures a socket for receiving and sending ICMPv6 neighbor advertisments.
      * @param fd the socket's {@link FileDescriptor}.
      */
-    public static native void setupNaSocket(FileDescriptor fd)
-            throws SocketException;
+    public static void setupNaSocket(FileDescriptor fd) throws SocketException {
+        BpfUtils.setupNaSocket(fd);
+    }
 
     /**
      * Configures a socket for receiving and sending ICMPv6 neighbor solicitations.
      * @param fd the socket's {@link FileDescriptor}.
      */
-    public static native void setupNsSocket(FileDescriptor fd)
-            throws SocketException;
+    public static void setupNsSocket(FileDescriptor fd) throws SocketException {
+        BpfUtils.setupNsSocket(fd);
+    }
 
     /**
      *  The object which records offload Tx/Rx forwarded bytes/packets.
@@ -162,8 +155,9 @@ public class TetheringUtils {
      * @param fd the socket's {@link FileDescriptor}.
      * @param ifIndex the interface index.
      */
-    public static native void setupRaSocket(FileDescriptor fd, int ifIndex)
-            throws SocketException;
+    public static void setupRaSocket(FileDescriptor fd, int ifIndex) throws SocketException {
+        BpfUtils.setupRaSocket(fd, ifIndex);
+    }
 
     /**
      * Read s as an unsigned 16-bit integer.

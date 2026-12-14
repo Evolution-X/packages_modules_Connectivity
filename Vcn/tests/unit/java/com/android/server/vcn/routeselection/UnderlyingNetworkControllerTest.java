@@ -31,8 +31,10 @@ import static com.android.server.vcn.routeselection.NetworkPriorityClassifier.WI
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
@@ -137,6 +139,12 @@ public class UnderlyingNetworkControllerTest {
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+                    .build();
+
+    private static final NetworkCapabilities WIFI_NETWORK_CAPABILITIES =
+            new NetworkCapabilities.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                     .build();
 
     private static final LinkProperties INITIAL_LINK_PROPERTIES =
@@ -523,7 +531,7 @@ public class UnderlyingNetworkControllerTest {
                 .unregisterNetworkCallback(any(NetworkBringupCallback.class));
         verify(mConnectivityManager)
                 .unregisterNetworkCallback(any(UnderlyingNetworkListener.class));
-        verify(mVcnMetrics).logValidatedUnderlyingNetworkCount(eq(0));
+        verify(mVcnMetrics).onUnderlyingNetworkCountStatus(eq(0), eq(0), eq(0));
     }
 
     private static UnderlyingNetworkRecord getTestNetworkRecord(
@@ -594,11 +602,29 @@ public class UnderlyingNetworkControllerTest {
     }
 
     @Test
+    public void testOnVcnValidationStatus_routesToMatchingEvaluator() {
+        verifyRegistrationOnAvailableAndGetCallback();
+
+        mUnderlyingNetworkController.onVcnValidationStatus(mNetwork, false /* isValidated */);
+        verify(mNetworkEvaluator).onVcnValidationStatus(false);
+
+        mUnderlyingNetworkController.onVcnValidationStatus(mNetwork, true /* isValidated */);
+        verify(mNetworkEvaluator).onVcnValidationStatus(true);
+    }
+
+    @Test
+    public void testOnVcnValidationStatus_unknownNetwork_safelyIgnored() {
+        final Network unknownNetwork = mock(Network.class);
+        mUnderlyingNetworkController.onVcnValidationStatus(unknownNetwork, false /* isValidated */);
+        verify(mNetworkEvaluator, never()).onVcnValidationStatus(anyBoolean());
+    }
+
+    @Test
     public void testOnEvaluationResultChanged() {
         verifyRegistrationOnAvailableAndGetCallback();
 
-        // Verify #reevaluateNetworks is called by checking #getNetworkRecord
-        verify(mNetworkEvaluator).getNetworkRecord();
+        // Verify #reevaluateNetworks is called by checking #maybeLogUnderlyingNetworkCounts
+        verify(mVcnMetrics).onUnderlyingNetworkCountStatus(anyInt(), anyInt(), anyInt());
 
         // Trigger the callback
         verify(mDependencies)
@@ -614,7 +640,7 @@ public class UnderlyingNetworkControllerTest {
         mEvaluatorCallbackCaptor.getValue().onEvaluationResultChanged();
 
         // Verify #reevaluateNetworks is called again
-        verify(mNetworkEvaluator, times(2)).getNetworkRecord();
+        verify(mVcnMetrics, times(2)).onUnderlyingNetworkCountStatus(anyInt(), anyInt(), anyInt());
     }
 
     private UnderlyingNetworkListener verifyRegistrationOnAvailableAndGetCallback() {
@@ -853,16 +879,17 @@ public class UnderlyingNetworkControllerTest {
         networkTemplates.add(CELL_TEMPLATE_DUN);
         networkTemplates.add(CELL_TEMPLATE_CBS);
 
-        // Bring up CBS network
+        // Bring up CBS and DUN network
         UnderlyingNetworkListener cb = setupControllerAndGetNetworkListener(networkTemplates);
         bringupNetworkAndGetEvaluator(cb, CBS_NETWORK_CAPABILITIES, networkTemplates);
-
-        verify(mVcnMetrics).logValidatedUnderlyingNetworkCount(eq(1));
-
-        // Bring up DUN network
         bringupNetworkAndGetEvaluator(cb, DUN_NETWORK_CAPABILITIES, networkTemplates);
 
-        verify(mVcnMetrics).logValidatedUnderlyingNetworkCount(eq(2));
+        verify(mVcnMetrics).onUnderlyingNetworkCountStatus(eq(2), eq(2), eq(0));
+
+        // Bring up WIFI network
+        bringupNetworkAndGetEvaluator(cb, WIFI_NETWORK_CAPABILITIES, networkTemplates);
+
+        verify(mVcnMetrics).onUnderlyingNetworkCountStatus(eq(3), eq(2), eq(1));
     }
 
     @Test

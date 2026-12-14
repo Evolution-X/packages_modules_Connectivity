@@ -110,7 +110,7 @@ typedef struct {
     bool enabled;
     bool ce_inited;
     bool byte_inited;
-    uint8_t pad;
+    bool syn_ace_sent;
 } L4SStorage;
 STRUCT_SIZE(L4SStorage, 8 + 8 + 8 + 4 + 1 + 1 + 1 + 1); // 32
 
@@ -136,18 +136,32 @@ typedef struct {
 STRUCT_SIZE(LoopbackCache, 8 + 16 + 2 + 1 + 5); // 32
 
 typedef struct {
-    uint64_t cookie;
-    // Store gid and uid to make them available outside the program types that
-    // support `bpf_get_socket_uid`
-    uint32_t gid;
-    uint32_t uid;
+    // Fields before cookie are zeroed out on BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB.
+
     // A bitmask of enum values in DropReasonType.
     uint64_t dropReasons;
     LnpCache lnp_cache;
-    L4SStorage l4s;
     LoopbackCache loopback_cache;
+    uint64_t tcp_syn_sent_timestamp_ns;
+    uint64_t tcp_connect_duration_ns;
+
+    // Fields from cookie onwards are preserved on clone or explicitly set.
+
+    // Note: for received connections, the cookie is incorrectly set to the cookie of the
+    // listening socket until do_sockops_cloned_tcp_sk_storage_init() runs.
+    // We do not believe that this can be observed either by userspace or by eBPF code
+    // because the socket's lock is held throughout.
+    uint64_t cookie;
+
+    // Store gid and uid to make them available outside the program types that
+    // support `bpf_get_socket_uid`
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t pid;  // kernel/ebpf, from userspace point of view this is 'tid'
+    uint32_t tgid;  // kernel/ebpf, from userspace point of view this is 'pid'
+    L4SStorage l4s;
 } SkStorageValue;
-STRUCT_SIZE(SkStorageValue, 8 + 4 + 4 + 8 + 40 + 32 + 32); // 128
+STRUCT_SIZE(SkStorageValue, 8 + 40 + 32 + 8 + 8 + 8 + 4 + 4 + 4 + 4 + 32); // 152
 
 enum LoopbackAccessResult : uint32_t {
   LOOPBACK_ACCESS_ALLOWED = 0,
@@ -160,6 +174,16 @@ typedef struct {
   enum LoopbackAccessResult result;
 } LoopbackAccessEvent;
 STRUCT_SIZE(LoopbackAccessEvent, 4 + 4 + 4);
+
+typedef struct {
+    struct in6_addr daddr;
+    uint32_t uid;
+    uint32_t latencyMs;
+    uint32_t fwmark;
+    uint16_t port;
+    int16_t error;
+} TcpConnectEvent;
+STRUCT_SIZE(TcpConnectEvent, 16 + 4 + 4 + 4 + 2 + 2); // 32
 
 #define STATS_MAP_SIZE 5000
 #define CONFIGURATION_MAP_SIZE 2
@@ -203,6 +227,7 @@ ASSERT_STRING_EQUAL(XT_BPF_DENYLIST_PROG_PATH,  BPF_NETD_PATH "prog_netd_skfilte
 #define CGROUP_UDP6_SENDMSG_PROG_PATH BPF_NETD_PATH "prog_netd_sendmsg6_udp6_sendmsg"
 #define CGROUP_GETSOCKOPT_PROG_PATH BPF_NETD_PATH "prog_netd_getsockopt_prog"
 #define CGROUP_SETSOCKOPT_PROG_PATH BPF_NETD_PATH "prog_netd_setsockopt_prog"
+#define CGROUP_SOCKOPS_PROG_PATH BPF_NETD_PATH "prog_netd_sockops_prog"
 
 #define TC_BPF_INGRESS_ACCOUNT_PROG_NAME "prog_netd_schedact_ingress_account"
 #define TC_BPF_INGRESS_ACCOUNT_PROG_PATH BPF_NETD_PATH TC_BPF_INGRESS_ACCOUNT_PROG_NAME
@@ -218,7 +243,6 @@ ASSERT_STRING_EQUAL(XT_BPF_DENYLIST_PROG_PATH,  BPF_NETD_PATH "prog_netd_skfilte
 #define UID_OWNER_MAP_PATH BPF_NETD_PATH "map_netd_uid_owner_map"
 #define UID_PERMISSION_CHUNK_MAP_PATH                                          \
     BPF_NETD_PATH "map_netd_uid_permission_chunk_map"
-#define UID_PERMISSION_MAP_PATH BPF_NETD_PATH "map_netd_uid_permission_map"
 #define INGRESS_DISCARD_MAP_PATH BPF_NETD_PATH "map_netd_ingress_discard_map"
 #define NETD_PID_MAP_PATH BPF_NETD_PATH "map_netd_netd_pid_map"
 #define PACKET_TRACE_RINGBUF_PATH BPF_NETD_PATH "map_netd_packet_trace_ringbuf"
@@ -228,25 +252,19 @@ ASSERT_STRING_EQUAL(XT_BPF_DENYLIST_PROG_PATH,  BPF_NETD_PATH "prog_netd_skfilte
 #define LOCAL_NET_BLOCKED_UID_MAP_PATH BPF_NETD_PATH "map_netd_local_net_blocked_uid_map"
 #define LOCAL_NET_UID_HOST_ALLOWLIST_MAP_PATH                                  \
     BPF_NETD_PATH "map_netd_local_net_uid_host_allowlist_map"
-#define UID_MIGRATION_ENABLED_MAP_PATH                                         \
-    BPF_NETD_PATH "map_netd_uid_migration_enabled_map"
-#define PERMISSION_PROPAGATION_ENABLED_MAP_PATH                                                 \
-    BPF_NETD_PATH "map_netd_permission_propagation_enabled_map"
 #define LOCAL_NET_NOTE_OP_RINGBUF_PATH BPF_NETD_PATH "map_netd_local_net_note_op_ringbuf"
 #define LOCAL_NET_NOTE_OP_CACHE_MAP_PATH BPF_NETD_PATH "map_netd_local_net_note_op_cache_map"
-#define LOCAL_NET_NOTE_OP_ENABLED_MAP_PATH BPF_NETD_PATH "map_netd_local_net_note_op_enabled_map"
 #define LOCAL_NET_CACHE_GENERATION_ID_MAP_PATH                                 \
     BPF_NETD_PATH "map_netd_local_net_cache_generation_id_map"
 #define LOOPBACK_ACCESS_RINGBUF_NETD_PATH BPF_NETD_PATH "map_netd_loopback_access_ringbuf"
 #define LOOPBACK_ACCESS_CACHE_MAP_NETD_PATH BPF_NETD_PATH "map_netd_loopback_access_cache_map"
-#define LOOPBACK_ACCESS_METRICS_ENABLED_MAP_NETD_PATH                                         \
+#define LOOPBACK_ACCESS_METRICS_ENABLED_MAP_NETD_PATH                                              \
     BPF_NETD_PATH "map_netd_loopback_access_metrics_enabled_map"
-#define LOOPBACK_CHECKS_ENABLED_MAP_NETD_PATH                                  \
-    BPF_NETD_PATH "map_netd_loopback_checks_enabled_map"
+#define LOOPBACK_PERMISSION_ENABLED_MAP_NETD_PATH                                                  \
+    BPF_NETD_PATH "map_netd_loopback_permission_enabled_map"
 
 #define L4S_EGRESS_ETHER_PROG_PATH    BPF_NETD_PATH "prog_netd_schedcls_egress_accecn_eth"
 #define L4S_EGRESS_RAWIP_PROG_PATH    BPF_NETD_PATH "prog_netd_schedcls_egress_accecn_rawip"
-#define L4S_OPTIONS_SOCKOPS_PROG_PATH BPF_NETD_PATH "prog_netd_sockops_accecn_option"
 
 #define L4S_CONN_COUNTER_MAP_PATH        BPF_NETD_PATH "map_netd_l4s_conn_counter"
 #define L4S_ACCECN_ENABLED_MAP_PATH   BPF_NETD_PATH "map_netd_l4s_accecn_enabled_map"
@@ -305,12 +323,6 @@ typedef struct {
     struct in6_addr daddr;
 } IngressDiscardKey;
 STRUCT_SIZE(IngressDiscardKey, 16);  // 16
-
-typedef struct {
-    // Allowed interface indexes.  Use same value multiple times if you just want to match 1 value.
-    uint32_t iif[2];
-} IngressDiscardValue;
-STRUCT_SIZE(IngressDiscardValue, 2 * 4);  // 8
 
 typedef struct {
     // Longest prefix match length in bits (value from 0 to 192).
@@ -379,6 +391,14 @@ STRUCT_SIZE(SkbIpPacketData, 16 + 16 + 2 + 2 + 1 + 1 + 1 + 1); // 40
 #define CURRENT_STATS_MAP_CONFIGURATION_KEY 1
 // Entry in the data saver enabled map that stores whether data saver is enabled or not.
 #define DATA_SAVER_ENABLED_KEY 0
+// Entry in the l4s enabled map that stores the l4s mode.
+#define L4S_ENABLED_KEY 0
+
+enum L4sMode : uint8_t {
+    L4S_DISABLED = 0,
+    L4S_ENABLED = 1,
+    L4S_AUTOMATIC = 2,
+};
 
 // DROP_IF_SET is set of rules that DROP if rule is globally enabled, and per-uid bit is set
 #define DROP_IF_SET (STANDBY_MATCH | OEM_DENY_1_MATCH | OEM_DENY_2_MATCH | OEM_DENY_3_MATCH)

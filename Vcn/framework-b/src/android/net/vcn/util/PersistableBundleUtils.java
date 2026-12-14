@@ -16,6 +16,7 @@
 
 package android.net.vcn.util;
 
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.os.ParcelUuid;
@@ -40,7 +41,7 @@ import java.util.TreeSet;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/** @hide */
+@Hide
 public class PersistableBundleUtils {
     private static final String LIST_KEY_FORMAT = "LIST_ITEM_%d";
     private static final String COLLECTION_SIZE_KEY = "COLLECTION_LENGTH";
@@ -542,6 +543,17 @@ public class PersistableBundleUtils {
          */
         public int getInt(String key, int defaultValue) {
             return mBundle.getInt(key, defaultValue);
+        }
+
+        /**
+         * Retrieves the boolean associated with the provided key.
+         *
+         * @param key the string key to query
+         * @param defaultValue the value to return if key does not exist
+         * @return the boolean value, or the default
+         */
+        public boolean getBoolean(String key, boolean defaultValue) {
+            return mBundle.getBoolean(key, defaultValue);
         }
 
         /**

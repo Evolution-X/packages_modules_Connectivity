@@ -18,11 +18,21 @@ flag {
 }
 
 flag {
-     name: "improve_packet_loss_detector"
+     name: "safe_mode_requires_underlying_network"
      namespace: "vcn"
-     description: "Improve the IPsec packet loss detector"
-     bug: "430391135"
+     description: "Avoid entering safe mode when there is no underlying network"
+     bug: "231331975"
      metadata {
         purpose: PURPOSE_BUGFIX
      }
+}
+
+flag {
+    name: "validation_recoveries"
+    namespace: "vcn"
+    description: "Attempt to recover VCN validation (with MOBIKE and network switch)."
+    bug: "430371054"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }

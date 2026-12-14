@@ -26,6 +26,7 @@ import static android.net.NetworkTemplate.MATCH_WIFI;
 import android.Manifest;
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -117,9 +118,10 @@ public class NetworkStatsManager {
     private static final String TAG = "NetworkStatsManager";
     private static final boolean DBG = false;
 
-    /** @hide */
+    @Hide
     public static final int CALLBACK_LIMIT_REACHED = 0;
-    /** @hide */
+
+    @Hide
     public static final int CALLBACK_RELEASED = 1;
 
     /**
@@ -127,8 +129,8 @@ public class NetworkStatsManager {
      *
      * Requests registered with a threshold lower than this will only be triggered once this minimum
      * is reached.
-     * @hide
      */
+    @Hide
     public static final long MIN_THRESHOLD_BYTES = 2 * 1_048_576L; // 2MiB
 
     private final Context mContext;
@@ -137,8 +139,8 @@ public class NetworkStatsManager {
     /**
      * @deprecated Use {@link NetworkStatsDataMigrationUtils#PREFIX_XT}
      * instead.
-     * @hide
      */
+    @Hide
     @Deprecated
     public static final String PREFIX_DEV = "dev";
 
@@ -147,20 +149,19 @@ public class NetworkStatsManager {
      *
      * Note that for any non-privileged caller, the poll might be omitted in case of
      * rate limiting.
-     *
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @SystemApi(client = MODULE_LIBRARIES)
     public static final int FLAG_POLL_ON_OPEN = 1 << 0;
+
     /**
      * Flag to indicate that a query will force a stats poll.
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @SystemApi(client = MODULE_LIBRARIES)
     public static final int FLAG_POLL_FORCE = 1 << 1;
-    /** @hide */
+
+    @Hide
     // TODO: Remove this flag and make the feature always on as it cannot be false in any case.
     public static final int FLAG_AUGMENT_WITH_SUBSCRIPTION_PLAN = 1 << 2;
 
@@ -168,8 +169,8 @@ public class NetworkStatsManager {
 
     /**
      * Flags to control the behavior of network statistics queries.
-     * @hide
      */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(flag = true, prefix = { "FLAG_" }, value = {
         FLAG_POLL_ON_OPEN,
@@ -183,8 +184,6 @@ public class NetworkStatsManager {
      * with NR state as connected. This is a concept added by NetworkStats on top of the telephony
      * constants for backward compatibility of metrics so this should not be overlapped with any of
      * the {@code TelephonyManager.NETWORK_TYPE_*} constants.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     public static final int NETWORK_TYPE_5G_NSA = -2;
@@ -192,7 +191,7 @@ public class NetworkStatsManager {
     private int mFlags;
     private boolean mAugmentWithSubscriptionPlan = true;
 
-    /** @hide */
+    @Hide
     @VisibleForTesting
     public NetworkStatsManager(Context context, INetworkStatsService service) {
         mContext = context;
@@ -200,7 +199,7 @@ public class NetworkStatsManager {
         setPollOnOpen(true);
     }
 
-    /** @hide */
+    @Hide
     public INetworkStatsService getBinder() {
         return mService;
     }
@@ -212,7 +211,6 @@ public class NetworkStatsManager {
      *
      * @param pollOnOpen true if poll is needed.
      * @deprecated Use APIs with per-query flag instead.
-     * @hide
      */
     // The system will ignore any non-default values for non-privileged
     // processes, so processes that don't hold the appropriate permissions
@@ -237,7 +235,6 @@ public class NetworkStatsManager {
      * Set poll force flag to indicate that calling any subsequent query method will force a stats
      * poll.
      * @deprecated Use APIs with per-query flag instead.
-     * @hide
      */
     @Deprecated
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
@@ -253,7 +250,7 @@ public class NetworkStatsManager {
         }
     }
 
-    /** @hide */
+    @Hide
     // TODO: Remove this method as the feature cannot be disabled in any case.
     public void setAugmentWithSubscriptionPlan(boolean augmentWithSubscriptionPlan) {
         mAugmentWithSubscriptionPlan = augmentWithSubscriptionPlan;
@@ -284,8 +281,6 @@ public class NetworkStatsManager {
      * @param endTime End of period, in milliseconds since the Unix epoch, see
      *            {@link java.lang.System#currentTimeMillis}.
      * @return Bucket Summarised data usage.
-     *
-     * @hide
      */
     @NonNull
     @WorkerThread
@@ -316,8 +311,6 @@ public class NetworkStatsManager {
      *            {@link java.lang.System#currentTimeMillis}.
      * @param flags Flags to control the behavior of this query.
      * @return Bucket Summarised data usage.
-     *
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @NonNull
@@ -496,7 +489,6 @@ public class NetworkStatsManager {
      * @param endTime End of period, in milliseconds since the Unix epoch, see
      *            {@link java.lang.System#currentTimeMillis}.
      * @return Statistics which is described above.
-     * @hide
      */
     @NonNull
     @SystemApi(client = MODULE_LIBRARIES)
@@ -522,7 +514,6 @@ public class NetworkStatsManager {
      *            {@link java.lang.System#currentTimeMillis}.
      * @param flags Flags to control the behavior of this query.
      * @return Statistics which is described above.
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @NonNull
@@ -557,7 +548,6 @@ public class NetworkStatsManager {
      * @param endTime End of period, in milliseconds since the Unix epoch, see
      *            {@link System#currentTimeMillis}.
      * @return Statistics which is described above.
-     * @hide
      */
     @NonNull
     @SystemApi(client = MODULE_LIBRARIES)
@@ -583,7 +573,6 @@ public class NetworkStatsManager {
      *            {@link System#currentTimeMillis}.
      * @param flags Flags to control the behavior of this query.
      * @return Statistics which is described above.
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @NonNull
@@ -620,7 +609,6 @@ public class NetworkStatsManager {
      * @param endTime End of period, in milliseconds since the Unix epoch, see
      *                {@link java.lang.System#currentTimeMillis}.
      * @return Statistics which is described above.
-     * @hide
      */
     @NonNull
     @SystemApi(client = MODULE_LIBRARIES)
@@ -648,7 +636,6 @@ public class NetworkStatsManager {
      *                {@link java.lang.System#currentTimeMillis}.
      * @param flags Flags to control the behavior of this query.
      * @return Statistics which is described above.
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @NonNull
@@ -704,7 +691,7 @@ public class NetworkStatsManager {
             NetworkStats.Bucket.TAG_NONE, NetworkStats.Bucket.STATE_ALL);
     }
 
-    /** @hide */
+    @Hide
     @NonNull
     public NetworkStats queryDetailsForUid(@NonNull NetworkTemplate template,
             long startTime, long endTime, int uid) throws SecurityException {
@@ -837,7 +824,6 @@ public class NetworkStatsManager {
      * @param state state of interest. Use {@link NetworkStats.Bucket#STATE_ALL} to aggregate
      *            traffic from all states.
      * @return Statistics which is described above.
-     * @hide
      */
     @NonNull
     @SystemApi(client = MODULE_LIBRARIES)
@@ -874,7 +860,6 @@ public class NetworkStatsManager {
      *            traffic from all states.
      * @param flags Flags to control the behavior of this query.
      * @return Statistics which is described above.
-     * @hide
      */
     @FlaggedApi(Flags.FLAG_NETSTATS_PER_QUERY_FLAGS)
     @NonNull
@@ -904,8 +889,8 @@ public class NetworkStatsManager {
      * not allowed to be disabled by the all external callers.
      *
      * @throws IllegalArgumentException if flags contains any invalid flags.
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     public int sanitizeQueryFlags(@NetworkStatsQueryFlags int flags) {
         if ((flags & ~MASK_REQUESTABLE_FLAGS) != 0) {
@@ -980,8 +965,6 @@ public class NetworkStatsManager {
      * made over a mobile radio.
      * The snapshot will not include any statistics that cannot be seen by
      * the kernel, e.g. statistics reported by {@link NetworkStatsProvider}s.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1006,8 +989,6 @@ public class NetworkStatsManager {
      * made over a Wi-Fi radio.
      * The snapshot will not include any statistics that cannot be seen by
      * the kernel, e.g. statistics reported by {@link NetworkStatsProvider}s.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1037,7 +1018,6 @@ public class NetworkStatsManager {
      *                 guaranteed.
      * @param callback The {@link UsageCallback} that the system will call when data usage
      *                 has exceeded the specified threshold.
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1159,6 +1139,7 @@ public class NetworkStatsManager {
      * Base class for usage callbacks. Should be extended by applications wanting notifications.
      */
     public static abstract class UsageCallback {
+
         /**
          * Called when data usage has reached the given threshold.
          *
@@ -1167,7 +1148,6 @@ public class NetworkStatsManager {
          * will not call {@link #onThresholdReached(int, String)}.
          *
          * @param template The {@link NetworkTemplate} that associated with this callback.
-         * @hide
          */
         @SystemApi(client = MODULE_LIBRARIES)
         public void onThresholdReached(@NonNull NetworkTemplate template) {
@@ -1186,8 +1166,9 @@ public class NetworkStatsManager {
         public abstract void onThresholdReached(int networkType, @Nullable String subscriberId);
 
         /**
-         * @hide used for internal bookkeeping
+         * used for internal bookkeeping
          */
+        @Hide
         private DataUsageRequest request;
 
         /**
@@ -1221,7 +1202,6 @@ public class NetworkStatsManager {
      *            used for debugging.
      * @param provider the subclass of {@link NetworkStatsProvider} that needs to be
      *                 registered to the system.
-     * @hide
      */
     @SystemApi
     @RequiresPermission(anyOf = {
@@ -1247,7 +1227,6 @@ public class NetworkStatsManager {
      *
      * @param provider the subclass of {@link NetworkStatsProvider} that needs to be
      *                 unregistered to the system.
-     * @hide
      */
     @SystemApi
     @RequiresPermission(anyOf = {
@@ -1305,8 +1284,6 @@ public class NetworkStatsManager {
      *                    {@link android.net.TrafficStats#incrementOperationCount} applies to.
      * @param underlyingNetworkInfos the list of underlying network information for all
      *                               currently-connected VPNs.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1360,8 +1337,6 @@ public class NetworkStatsManager {
 
     /**
      * Mark given UID as being in foreground for stats purposes.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1377,8 +1352,6 @@ public class NetworkStatsManager {
 
     /**
      * Set default value of global alert bytes, the value will be clamped to [128kB, 2MB].
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1395,8 +1368,6 @@ public class NetworkStatsManager {
 
     /**
      * Force update of statistics.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1421,8 +1392,6 @@ public class NetworkStatsManager {
      * values soon.
      * As such, this method returns immediately and sends the warning and limit to all providers
      * as soon as possible through a one-way binder call.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresPermission(anyOf = {
@@ -1447,8 +1416,6 @@ public class NetworkStatsManager {
      * networks stats.
      *
      * @param ratType An integer defined in {@code TelephonyManager#NETWORK_TYPE_*}.
-     *
-     * @hide
      */
     @SystemApi(client = MODULE_LIBRARIES)
     public static int getCollapsedRatType(int ratType) {

@@ -31,14 +31,12 @@ import static android.system.OsConstants.SOCK_RAW;
 import static com.android.net.module.util.CollectionUtils.getIndexForValue;
 
 import android.annotation.NonNull;
-import android.annotation.Nullable;
 import android.net.MulticastRoutingConfig;
 import android.net.NetworkUtils;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.ErrnoException;
 import android.system.Os;
-import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.Log;
 import android.util.SparseArray;
@@ -64,6 +62,7 @@ import java.nio.ByteBuffer;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -718,6 +717,9 @@ public class MulticastRoutingCoordinatorService {
      */
     @VisibleForTesting
     public void handleMulticastNocacheUpcall(final StructMrt6Msg mrt6Msg) {
+        if (mrt6Msg.mbz != 0 || mrt6Msg.msgType != StructMrt6Msg.MRT6MSG_NOCACHE) {
+            return;
+        }
         final int iifVid = mrt6Msg.mif;
 
         // add MFC to forward the packet or add blocking MFC to not forward the packet
@@ -754,7 +756,7 @@ public class MulticastRoutingCoordinatorService {
         protected void handlePacket(byte[] recvbuf, int length) {
             final ByteBuffer buf = ByteBuffer.wrap(recvbuf);
             final StructMrt6Msg mrt6Msg = StructMrt6Msg.parse(buf);
-            if (mrt6Msg.msgType != StructMrt6Msg.MRT6MSG_NOCACHE) {
+            if (mrt6Msg.mbz != 0 || mrt6Msg.msgType != StructMrt6Msg.MRT6MSG_NOCACHE) {
                 return;
             }
             handleMulticastNocacheUpcall(mrt6Msg);
@@ -777,6 +779,7 @@ public class MulticastRoutingCoordinatorService {
         public FileDescriptor createMulticastRoutingSocket() {
             FileDescriptor sock = null;
             byte[] filter = new byte[32]; // filter all ICMPv6 messages
+            Arrays.fill(filter, (byte) 0xff);
             try {
                 sock = Os.socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, IPPROTO_ICMPV6);
                 Os.setsockoptInt(sock, IPPROTO_IPV6, MRT6_INIT, ONE);
@@ -803,7 +806,7 @@ public class MulticastRoutingCoordinatorService {
 
         public void setsockoptMrt6AddMif(FileDescriptor fd, StructMif6ctl mif6ctl)
                 throws ErrnoException {
-            final byte[] bytes = mif6ctl.writeToBytes();
+            final byte[] bytes = mif6ctl.toByteArray();
             NetworkUtils.setsockoptBytes(fd, IPPROTO_IPV6, MRT6_ADD_MIF, bytes);
         }
 
@@ -814,13 +817,13 @@ public class MulticastRoutingCoordinatorService {
 
         public void setsockoptMrt6AddMfc(FileDescriptor fd, StructMf6cctl mf6cctl)
                 throws ErrnoException {
-            final byte[] bytes = mf6cctl.writeToBytes();
+            final byte[] bytes = mf6cctl.toByteArray();
             NetworkUtils.setsockoptBytes(fd, IPPROTO_IPV6, MRT6_ADD_MFC, bytes);
         }
 
         public void setsockoptMrt6DelMfc(FileDescriptor fd, StructMf6cctl mf6cctl)
                 throws ErrnoException {
-            final byte[] bytes = mf6cctl.writeToBytes();
+            final byte[] bytes = mf6cctl.toByteArray();
             NetworkUtils.setsockoptBytes(fd, IPPROTO_IPV6, MRT6_DEL_MFC, bytes);
         }
 

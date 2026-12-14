@@ -21,6 +21,7 @@ import static java.util.Objects.requireNonNull;
 import android.Manifest.permission;
 import android.annotation.CallbackExecutor;
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -51,8 +52,6 @@ import java.util.function.Consumer;
  *
  * <p>For example, join this device to a Thread network with given Thread Operational Dataset, or
  * migrate an existing network.
- *
- * @hide
  */
 @FlaggedApi(Flags.FLAG_THREAD_ENABLED)
 @SystemApi
@@ -84,14 +83,12 @@ public final class ThreadNetworkController {
     public static final int STATE_DISABLING = 2;
 
     /** The ephemeral key mode is disabled. */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     public static final int EPHEMERAL_KEY_DISABLED = 0;
 
     /**
      * The ephemeral key mode is enabled, an external commissioner candidate can use the ephemeral
      * key to connect to this device and get Thread credential shared.
      */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     public static final int EPHEMERAL_KEY_ENABLED = 1;
 
     /**
@@ -99,10 +96,9 @@ public final class ThreadNetworkController {
      * connected to this device with the ephemeral key, it's not possible to use the ephemeral key
      * for new connections in this state.
      */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     public static final int EPHEMERAL_KEY_IN_USE = 2;
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({
         DEVICE_ROLE_STOPPED,
@@ -113,14 +109,14 @@ public final class ThreadNetworkController {
     })
     public @interface DeviceRole {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"STATE_"},
             value = {STATE_DISABLED, STATE_ENABLED, STATE_DISABLING})
     public @interface EnabledState {}
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
             prefix = {"EPHEMERAL_KEY_"},
@@ -139,11 +135,11 @@ public final class ThreadNetworkController {
 
     /**
      * The maximum lifetime of an ephemeral key.
-     * @hide
      */
+    @Hide
     @NonNull private static final Duration EPHEMERAL_KEY_LIFETIME_MAX = Duration.ofMinutes(10);
 
-    /** @hide */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef({THREAD_VERSION_1_3})
     public @interface ThreadVersion {}
@@ -167,7 +163,7 @@ public final class ThreadNetworkController {
     private final Map<Consumer<ThreadConfiguration>, ConfigurationCallbackProxy>
             mConfigurationCallbackMap = new HashMap<>();
 
-    /** @hide */
+    @Hide
     public ThreadNetworkController(@NonNull IThreadNetworkController controllerService) {
         requireNonNull(controllerService, "controllerService cannot be null");
         mControllerService = controllerService;
@@ -208,7 +204,6 @@ public final class ThreadNetworkController {
     }
 
     /** Returns the maximum lifetime allowed when activating ephemeral key mode. */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     @NonNull
     public Duration getMaxEphemeralKeyLifetime() {
         return EPHEMERAL_KEY_LIFETIME_MAX;
@@ -243,7 +238,6 @@ public final class ThreadNetworkController {
      * @param receiver the receiver to receive the result of this operation
      * @throws IllegalArgumentException if the {@code lifetime} exceeds the allowed range
      */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     @RequiresPermission("android.permission.THREAD_NETWORK_PRIVILEGED")
     public void activateEphemeralKeyMode(
             @NonNull Duration lifetime,
@@ -276,7 +270,6 @@ public final class ThreadNetworkController {
      * @param executor the executor to execute {@code receiver}
      * @param receiver the receiver to receive the result of this operation
      */
-    @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
     @RequiresPermission("android.permission.THREAD_NETWORK_PRIVILEGED")
     public void deactivateEphemeralKeyMode(
             @NonNull @CallbackExecutor Executor executor,
@@ -375,7 +368,6 @@ public final class ThreadNetworkController {
          * @param expiry a timestamp of when the ephemeral key will expire or {@code null} if {@code
          *     ephemeralKeyState} is {@link #EPHEMERAL_KEY_DISABLED}
          */
-        @FlaggedApi(Flags.FLAG_EPSKC_ENABLED)
         @RequiresPermission("android.permission.THREAD_NETWORK_PRIVILEGED")
         default void onEphemeralKeyStateChanged(
                 @EphemeralKeyState int ephemeralKeyState,
@@ -787,7 +779,6 @@ public final class ThreadNetworkController {
      * @param callback the callback to receive Thread configuration changes
      * @throws IllegalArgumentException if {@code callback} has already been registered
      */
-    @FlaggedApi(Flags.FLAG_CONFIGURATION_ENABLED)
     @RequiresPermission(permission.THREAD_NETWORK_PRIVILEGED)
     public void registerConfigurationCallback(
             @NonNull @CallbackExecutor Executor executor,
@@ -817,7 +808,6 @@ public final class ThreadNetworkController {
      *     #registerConfigurationCallback}
      * @throws IllegalArgumentException if {@code callback} hasn't been registered
      */
-    @FlaggedApi(Flags.FLAG_CONFIGURATION_ENABLED)
     @RequiresPermission(permission.THREAD_NETWORK_PRIVILEGED)
     public void unregisterConfigurationCallback(@NonNull Consumer<ThreadConfiguration> callback) {
         requireNonNull(callback, "callback cannot be null");
@@ -842,8 +832,8 @@ public final class ThreadNetworkController {
      *     forbids using test network as an upstream.
      * @param executor the executor to execute {@code receiver}
      * @param receiver the receiver to receive result of this operation
-     * @hide
      */
+    @Hide
     @VisibleForTesting
     @RequiresPermission(
             allOf = {"android.permission.THREAD_NETWORK_PRIVILEGED", permission.NETWORK_SETTINGS})

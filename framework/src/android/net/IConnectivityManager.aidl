@@ -39,6 +39,7 @@ import android.net.NetworkState;
 import android.net.NetworkStateSnapshot;
 import android.net.OemNetworkPreferences;
 import android.net.ProfileNetworkPreference;
+import android.net.ProfileProxyConfig;
 import android.net.ProxyInfo;
 import android.net.UidRange;
 import android.net.QosSocketInfo;
@@ -235,6 +236,10 @@ interface IConnectivityManager
             in List<ProfileNetworkPreference>  preferences,
             in IOnCompleteListener listener);
 
+    void setProfileProxyConfig(in UserHandle profile,
+            in ProfileProxyConfig proxyConfig,
+            in IOnCompleteListener listener);
+
     int getRestrictBackgroundStatusByCaller();
 
     void offerNetwork(int providerId, in NetworkScore score,
@@ -271,4 +276,5 @@ interface IConnectivityManager
     oneway void unregisterQuicConnectionClosePayload(in ParcelFileDescriptor pfd);
     void onOttCallStateChanged(int uid, boolean isAdded);
     void allowLocalNetAccess(int uid, int ifIndex, in List<String> addresses);
+    IBinder getMultiPacServiceBinder();
 }

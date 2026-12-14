@@ -58,8 +58,11 @@ java_defaults {
         "TetheringCommonTests",
         "androidx.test.rules",
         "frameworks-base-testutils",
-        "testables",
+        "testable-framework-libs",
         "truth",
+        "connectivity-net-module-utils-bpf",
+        "com.android.tethering.flags-aconfig-java",
+        "android.net.platform.flags-aconfig-java-export",
     ],
     // TODO(b/147200698) change sdk_version to module-current and
     // remove framework-minus-apex, ext, and framework-res
@@ -82,7 +85,6 @@ java_defaults {
         // For mockito extended
         "libdexmakerjvmtiagent",
         "libstaticjvmtiagent",
-        "libcom_android_networkstack_tethering_util_jni",
     ],
 }
 
@@ -102,6 +104,40 @@ android_library {
     ],
 }
 
+java_genrule {
+    name: "TetheringTestsLibJarJarGen",
+    tool_files: [
+        ":TetheringTestsLatestSdkLib{.jar}",
+    ],
+    srcs: [
+        ":net-tests-jarjar-excludes",
+    ],
+    tools: [
+        "jarjar-rules-generator",
+    ],
+    out: ["TetheringTestsLibJarJarRules.txt"],
+    cmd: "$(location jarjar-rules-generator) " +
+        "$(location :TetheringTestsLatestSdkLib{.jar}) " +
+        "--prefix android.net.connectivity " +
+        "--excludes $(location :net-tests-jarjar-excludes) " +
+        "--output $(out)",
+    visibility: ["//visibility:private"],
+}
+
+java_genrule {
+    name: "TetheringTestsJarJarRules",
+    defaults: ["jarjar-rules-combine-defaults"],
+    srcs: [
+        ":TetheringTestsLibJarJarGen",
+        ":connectivity-jarjar-rules",
+    ],
+    out: ["TetheringTestsJarJarRules.txt"],
+    visibility: [
+        "//packages/modules/Connectivity/tests:__subpackages__",
+        "//packages/modules/Connectivity/Tethering/tests:__subpackages__",
+    ],
+}
+
 android_test {
     name: "TetheringTests",
     platform_apis: true,
@@ -111,10 +147,9 @@ android_test {
     ],
     defaults: [
         "TetheringTestsDefaults",
-        "ConnectivityNextEnableDefaults",
     ],
     static_libs: [
-        "TetheringApiCurrentLib",
+        "TetheringApiStableLib",
     ],
     compile_multilib: "both",
     jarjar_rules: ":TetheringTestsJarJarRules",

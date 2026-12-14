@@ -49,15 +49,15 @@ import java.net.InetAddress
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.anyBoolean
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.anyString
+import org.mockito.ArgumentMatchers.eq
 import org.mockito.InOrder
 import org.mockito.Mockito.atLeastOnce
 import org.mockito.Mockito.clearInvocations
-import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.never
-import org.mockito.Mockito.reset
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.verification.VerificationMode
@@ -205,6 +205,20 @@ class CSLocalNetworkProtectionTest : CSTest() {
     ) {
         verifyMock(bpfNetMaps, inOrder, never()).addLocalNetAccess(triePrefixLength(prefix), iface,
             prefix.address, 0 /* protocol */, 0 /* remoteport */, false)
+    }
+
+    private fun verifyNothingAddedToLocal(
+        iface: String,
+        inOrder: InOrder? = null
+    ) {
+        verifyMock(bpfNetMaps, inOrder, never()).addLocalNetAccess(
+            anyInt(),
+            eq(iface),
+            any(InetAddress::class.java),
+            anyInt(),
+            anyInt(),
+            anyBoolean()
+        )
     }
 
     private fun verifyNeverRemovedFromLocal(
@@ -870,7 +884,7 @@ class CSLocalNetworkProtectionTest : CSTest() {
         val nr = nr(TRANSPORT_WIFI)
         val cb = TestableNetworkCallback()
         cm.requestNetwork(nr, cb)
-        reset(bpfNetMaps)
+        clearInvocations(bpfNetMaps)
 
         val wifiAgent = Agent(nc = wifiNc, lp = lp)
         wifiAgent.connect()
@@ -884,6 +898,7 @@ class CSLocalNetworkProtectionTest : CSTest() {
             verifyPopulationOfMulticastAndBroadcastAddress(stacked.interfaceName!!)
         }
         verify(bpfNetMaps, atLeastOnce()).getNetPermForUid(anyInt())
+        verify(bpfNetMaps, atLeastOnce()).isL4sSupported()
         verifyNoMoreInteractions(bpfNetMaps)
 
         wifiAgent.disconnect()
@@ -1049,7 +1064,7 @@ class CSLocalNetworkProtectionTest : CSTest() {
             verifyAddedToLocal(IPV4_PREFIX_1)
             verifyPopulationOfMulticastAndBroadcastAddress()
         } else {
-            verifyNeverAddedToLocal(IPV4_PREFIX_1)
+            verifyNothingAddedToLocal(WIFI_IFNAME)
         }
     }
 
@@ -1102,5 +1117,58 @@ class CSLocalNetworkProtectionTest : CSTest() {
         verifyNeverAddedToLocal(IpPrefix("2001:db8::/32"), VPN_IFNAME)
         verifyAddedToLocal(IpPrefix("10.1.2.0/24"), VPN_IFNAME)
         verifyNeverAddedToLocal(IpPrefix("10.0.0.0/8"), VPN_IFNAME)
+    }
+
+    @Test
+    fun testInvalidUnspecifiedIpv6Subnet_ignored() {
+        val lp = lpWithRoutes(
+            WIFI_IFNAME,
+            listOf(
+                RouteInfo(LINK_LOCAL_PREFIX, null, WIFI_IFNAME),
+                RouteInfo(IpPrefix("::/64"), null, WIFI_IFNAME)
+            ),
+            LINK_LOCAL_ADDRESS, LinkAddress("::/64")
+        )
+        doTestExpectedLocalPrefixes(lp, LINK_LOCAL_PREFIX)
+        verifyNeverAddedToLocal(IpPrefix("::/64"))
+        verifyNeverRemovedFromLocal(IpPrefix("::/64"))
+    }
+
+    @Test
+    fun testAppSpecificNetwork_LnpNotApplied() {
+        context.setPermission(
+            android.Manifest.permission.NETWORK_FACTORY,
+            android.content.pm.PackageManager.PERMISSION_DENIED
+        )
+        context.setPermission(
+            android.net.NetworkStack.PERMISSION_MAINLINE_NETWORK_STACK,
+            android.content.pm.PackageManager.PERMISSION_DENIED
+        )
+        context.setPermission(
+            android.Manifest.permission.CREATE_APP_SPECIFIC_NETWORK,
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+
+        val nr = NetworkRequest.Builder()
+            .clearCapabilities()
+            .addTransportType(TRANSPORT_WIFI)
+            .build()
+        val cb = TestableNetworkCallback()
+        cm.requestNetwork(nr, cb)
+
+        val wifiLp = lp(WIFI_IFNAME, IPV4_ADDRESS_1)
+        val wifiNc = NetworkCapabilities.Builder()
+            .addTransportType(TRANSPORT_WIFI)
+            .build()
+
+        val wifiAgent = Agent(nc = wifiNc, lp = wifiLp)
+        wifiAgent.connect()
+        cb.expectAvailableCallbacks(wifiAgent.network, validated = false)
+
+        verifyNothingAddedToLocal(WIFI_IFNAME)
+
+        wifiAgent.disconnect()
+        cb.expect<Lost>(wifiAgent.network)
+        cm.unregisterNetworkCallback(cb)
     }
 }
