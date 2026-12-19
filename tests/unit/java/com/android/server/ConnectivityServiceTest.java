@@ -11009,6 +11009,41 @@ public class ConnectivityServiceTest {
                         1001 /* uid */, 100 /* rule */));
     }
 
+    @Test
+    public void testUnrequestedMmtelLoss() {
+        final NetworkAgentInfo nai = mock(NetworkAgentInfo.class);
+        final int legacyType = ConnectivityManager.TYPE_NONE;
+        nai.networkCapabilities = new NetworkCapabilities.Builder()
+                .addTransportType(TRANSPORT_CELLULAR)
+                .addCapability(NET_CAPABILITY_IMS)
+                .addCapability(NET_CAPABILITY_MMTEL)
+                .build();
+        final NetworkCapabilities next = new NetworkCapabilities(nai.networkCapabilities)
+                .removeCapability(NET_CAPABILITY_MMTEL);
+        final NetworkCapabilities mmtel = new NetworkCapabilities()
+                .addCapability(NET_CAPABILITY_MMTEL);
+        doReturn(2).when(nai).numNetworkRequests();
+        doReturn(new NetworkRequest(next, legacyType, 1, NetworkRequest.Type.REQUEST))
+                .when(nai).requestAt(0);
+        doReturn(new NetworkRequest(mmtel, legacyType, 2, NetworkRequest.Type.LISTEN))
+                .when(nai).requestAt(1);
+
+        assertTrue(ConnectivityService.isUnrequestedMmtelLoss(nai, next));
+        assertTrue(nai.networkCapabilities.hasCapability(NET_CAPABILITY_MMTEL));
+        assertFalse(ConnectivityService.isUnrequestedMmtelLoss(nai,
+                new NetworkCapabilities(next).removeCapability(NET_CAPABILITY_IMS)));
+        assertFalse(ConnectivityService.isUnrequestedMmtelLoss(nai,
+                new NetworkCapabilities(next).addTransportType(TRANSPORT_WIFI)));
+
+        for (NetworkRequest.Type type : new NetworkRequest.Type[] {
+                NetworkRequest.Type.REQUEST, NetworkRequest.Type.BACKGROUND_REQUEST,
+                NetworkRequest.Type.RESERVATION }) {
+            doReturn(new NetworkRequest(new NetworkCapabilities(mmtel), legacyType, 2, type))
+                    .when(nai).requestAt(1);
+            assertFalse(ConnectivityService.isUnrequestedMmtelLoss(nai, next));
+        }
+    }
+
     /**
      * Test mutable and requestable network capabilities such as
      * {@link NetworkCapabilities#NET_CAPABILITY_TRUSTED} and
