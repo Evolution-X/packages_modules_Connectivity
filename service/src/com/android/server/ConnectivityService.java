@@ -93,8 +93,10 @@ import static android.net.MulticastRoutingConfig.FORWARD_NONE;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_ENTERPRISE;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_FOREGROUND;
+import static android.net.NetworkCapabilities.NET_CAPABILITY_IMS;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK;
+import static android.net.NetworkCapabilities.NET_CAPABILITY_MMTEL;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED;
 import static android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED;
@@ -12370,6 +12372,27 @@ public class ConnectivityService extends IConnectivityManager.Stub
         newNc.setUnderlyingNetworks(newUnderlyingNetworks);
     }
 
+    // Telephony may withdraw MMTEL when VoPS changes on an IMS network. A request
+    // requiring MMTEL would make this a real loss and could cause a reconnect loop.
+    @VisibleForTesting
+    static boolean isUnrequestedMmtelLoss(@NonNull NetworkAgentInfo nai,
+            @NonNull NetworkCapabilities nc) {
+        final NetworkCapabilities prev = nai.networkCapabilities;
+        if (!prev.hasSingleTransport(TRANSPORT_CELLULAR) || !prev.hasCapability(NET_CAPABILITY_IMS)
+                || !prev.hasCapability(NET_CAPABILITY_MMTEL)
+                || nc.hasCapability(NET_CAPABILITY_MMTEL)) {
+            return false;
+        }
+        for (int i = 0; i < nai.numNetworkRequests(); i++) {
+            final NetworkRequest request = nai.requestAt(i);
+            if (request.isRequest() && request.hasCapability(NET_CAPABILITY_MMTEL)) return false;
+        }
+        final NetworkCapabilities withoutMmtel = new NetworkCapabilities(prev)
+                .removeCapability(NET_CAPABILITY_MMTEL);
+        return withoutMmtel.satisfiedByImmutableNetworkCapabilities(nc)
+                && TextUtils.isEmpty(withoutMmtel.describeImmutableDifferences(nc));
+    }
+
     /**
      * Augments the NetworkCapabilities passed in by a NetworkAgent with capabilities that are
      * maintained here that the NetworkAgent is not aware of (e.g., validated, captive portal,
@@ -12384,7 +12407,8 @@ public class ConnectivityService extends IConnectivityManager.Stub
          // avoid connect/teardown loops.
         if (nai.everConnected()
                 && !nai.isVPN()
-                && !nai.networkCapabilities.satisfiedByImmutableNetworkCapabilities(nc)) {
+                && !nai.networkCapabilities.satisfiedByImmutableNetworkCapabilities(nc)
+                && !isUnrequestedMmtelLoss(nai, nc)) {
             // TODO: consider not complaining when a network agent degrades its capabilities if this
             // does not cause any request (that is not a listen) currently matching that agent to
             // stop being matched by the updated agent.
