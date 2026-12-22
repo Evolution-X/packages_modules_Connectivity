@@ -106,8 +106,8 @@ static inline bool __unused isLtsKernel() {
            isKernelVersion(6,  1) ||  // first supported in Android U
            isKernelVersion(6,  6) ||  // first supported in Android V
            isKernelVersion(6, 12) ||  // first supported in Android 25Q2
-           isKernelVersion(6, 18);    // first supported in Android 26Q2
-        // isKernelVersion(7,  3);    // first supported in Android 27Q2
+           isKernelVersion(6, 18) ||  // first supported in Android 26Q2
+           isKernelVersion(7,  3);    // first supported in Android 27Q2, allowed on 26Q4
 }
 
 // Figure out the bitness of userspace.
